@@ -567,6 +567,35 @@ test("single-repo worktree: tracked .claude/skills are kept on create and sync; 
   assert.equal(git(wt, "status", "--porcelain"), "");
 });
 
+test("single-repo worktree: config files tracked on the branch keep the branch's copy on create and sync", () => {
+  const base = tmp("mr-wt-tracked-");
+  const { bare, seed } = makeRemote(base, "app");
+  commit(seed, "CLAUDE.md", "# app (branch copy)\n", "add CLAUDE.md");
+  commit(seed, ".claude/settings.json", "{\n  \"permissions\": {}\n}\n", "add settings");
+  git(seed, "push", "-q", "origin", "HEAD:main");
+  const root = path.join(base, "ws");
+  execFileSync("git", ["clone", "-q", bare, root], { stdio: "pipe" });
+  write(path.join(root, "repos.json"), { repos: [{ name: "app", relativePath: "." }] });
+  // The main checkout's copies drift from the branch: an edited CLAUDE.md, a settings.json
+  // rewritten with other bytes (e.g. line endings), and an untracked local settings file.
+  write(path.join(root, "CLAUDE.md"), "# app (stale main checkout)\n");
+  write(path.join(root, ".claude", "settings.json"), "{\r\n  \"permissions\": {}\r\n}\r\n");
+  write(path.join(root, ".claude", "settings.local.json"), { permissions: { allow: ["Bash(ls)"] } });
+
+  const r = createWorktree({ root, name: "ENG-41", repos: "app", branch: "feature/ENG-41", install: false });
+  const wt = path.join(root, "worktrees", "ENG-41");
+  assert.deepEqual(r.failures, []);
+  assert.deepEqual([...r.tracked].sort(), [".claude/settings.json", "CLAUDE.md"]);
+  assert.ok(r.copied.includes(".claude/settings.local.json"));
+  assert.equal(r.copied.includes("CLAUDE.md"), false);
+  assert.equal(fs.readFileSync(path.join(wt, "CLAUDE.md"), "utf-8").replace(/\r\n/g, "\n"), "# app (branch copy)\n");
+  assert.equal(git(wt, "status", "--porcelain", "--untracked-files=no"), "");
+
+  const s = syncWorktree({ path: wt });
+  assert.deepEqual([...s.tracked].sort(), [".claude/settings.json", "CLAUDE.md"]);
+  assert.equal(git(wt, "status", "--porcelain", "--untracked-files=no"), "");
+});
+
 test("create without --branch switches to the configured default branch even when origin HEAD points elsewhere", () => {
   const ws = makeWorkspace({ repos: [{ name: "api", relativePath: "api", defaultBranch: "main" }] });
   const { bare, seed } = ws.remotes.api;

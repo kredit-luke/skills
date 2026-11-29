@@ -220,7 +220,10 @@ function unsafeDestination(rel, dst, srcIsDir, repos) {
  * unsafeDestination) are skipped and returned in `skipped` with a reason. repoPaths:
  * the worktree's checkouts (absolute), on top of those in its .worktree.json. A stale
  * skills/agents folder holding git-tracked files (a single-repo worktree's own project
- * files) is kept and returned in `kept`.
+ * files) is kept and returned in `kept`. A file the destination's checkout already
+ * tracks (CLAUDE.md or .claude/settings.json in a single-repo worktree) is the branch's
+ * own copy: it's left alone and returned in `tracked`, so the clone doesn't start dirty
+ * or quietly revert the branch's version.
  */
 export function copyConfig(source, target, extra = [], repoPaths = []) {
   const repos = protectedRepos(target, repoPaths);
@@ -228,6 +231,7 @@ export function copyConfig(source, target, extra = [], repoPaths = []) {
   const removed = [];
   const skipped = [];
   const kept = [];
+  const tracked = [];
   for (const raw of [...BASE_COPY, ...extra]) {
     const rel = normalizeRel(raw);
     if (!rel) { skipped.push({ path: String(raw), reason: NOT_RELATIVE }); continue; }
@@ -242,6 +246,7 @@ export function copyConfig(source, target, extra = [], repoPaths = []) {
     const srcIsDir = fs.statSync(src).isDirectory();
     const unsafe = unsafeDestination(rel, dst, srcIsDir, repos);
     if (unsafe) { skipped.push({ path: rel, reason: unsafe }); continue; }
+    if (!srcIsDir && trackedIn(repos, dst)) { tracked.push(rel); continue; }
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     if (srcIsDir) {
       fs.rmSync(dst, { recursive: true, force: true, maxRetries: 3 });
@@ -258,7 +263,15 @@ export function copyConfig(source, target, extra = [], repoPaths = []) {
     fs.rmSync(stale, { recursive: true, force: true, maxRetries: 3 });
     removed.push(rel);
   }
-  return { copied, removed, skipped, kept };
+  return { copied, removed, skipped, kept, tracked };
+}
+
+/** Whether file is tracked by the worktree checkout it sits in (present or deleted on the branch). */
+function trackedIn(repos, file) {
+  const repo = repos.find((r) => isInside(file, r.path));
+  if (!repo) return false;
+  const rel = path.relative(realOr(repo.path), realOr(file)).split(path.sep).join("/");
+  return gitRun(repo.path, ["ls-files", "--error-unmatch", "--", rel]).ok;
 }
 
 // ------------------------------------------------------------------ ports
@@ -545,7 +558,7 @@ export function createWorktree(opts, log = () => {}) {
     throw err;
   }
 
-  const { copied, skipped, kept } = copyConfig(root, wtPath, settings.copy, done.map((d) => relPath(wtPath, d.relativePath)));
+  const { copied, skipped, kept, tracked } = copyConfig(root, wtPath, settings.copy, done.map((d) => relPath(wtPath, d.relativePath)));
   const copySkipped = [...settings.copyRejected, ...skipped];
   for (const s of copySkipped) log(`warning: worktrees.copy entry '${s.path}' skipped (${s.reason})`);
   if (rootRepo && done.some((d) => d.relativePath === ".")) excludeFromRepo(wtPath, [...copied, ".worktree.json"]);
@@ -583,7 +596,7 @@ export function createWorktree(opts, log = () => {}) {
 
   return {
     name, path: slash(wtPath), branch, ticketId: meta.ticketId, tracker: meta.tracker, native,
-    repos: done, failures, copied, copySkipped, kept, installs, ports, portsConfigured: !!settings.ports, created: meta.created,
+    repos: done, failures, copied, copySkipped, kept, tracked, installs, ports, portsConfigured: !!settings.ports, created: meta.created,
   };
 }
 
@@ -1196,9 +1209,9 @@ export function syncWorktree(opts = {}) {
   const source = meta.sourceWorkspace ? path.resolve(meta.sourceWorkspace) : path.resolve(target, "..", "..");
   if (!fs.existsSync(source) || samePath(source, target)) throw new Error(`Source workspace not found (${slash(source)})`);
   const settings = worktreeSettings(source);
-  const { copied, removed, skipped, kept } = copyConfig(source, target, settings.copy);
+  const { copied, removed, skipped, kept, tracked } = copyConfig(source, target, settings.copy);
   const copySkipped = [...settings.copyRejected, ...skipped];
-  return { source: slash(source), target: slash(target), copied, removed, copySkipped, kept };
+  return { source: slash(source), target: slash(target), copied, removed, copySkipped, kept, tracked };
 }
 
 // ------------------------------------------------------------------ CLI
@@ -1275,6 +1288,7 @@ async function main(argv) {
     for (const c of r.copied) print(`  copied ${c}`);
     for (const d of r.removed) print(`  removed stale ${d}/ (inherited from the parent workspace)`);
     for (const d of r.kept) print(`  kept ${d}/ (it holds git-tracked files)`);
+    for (const f of r.tracked) print(`  kept ${f} (the branch tracks its own copy)`);
     for (const s of r.copySkipped) print(`  warning: worktrees.copy entry '${s.path}' skipped (${s.reason})`);
     print("Restart the Claude Code session to load the new settings/CLAUDE.md.");
     return;

@@ -33,6 +33,7 @@ node "$W" sync   [--path <worktree>] [--json]
 - **Config**: copies `CLAUDE.md`, `AGENTS.md`, `repos.json`, `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, plus `worktrees.copy` (below).
   - `.claude/skills` and `.claude/agents` are **never** copied. Claude Code finds them by walking up the tree, so the worktree already inherits them, and a copy shows up as duplicates.
   - Settings **are** copied because Claude Code reads them from one project root and doesn't merge an ancestor's. Without the copy the worktree loses the permission allowlist.
+  - A file the worktree's checkout already tracks (in a single-repo workspace, usually `CLAUDE.md` and `.claude/settings.json`) is **not** copied: the branch's own copy wins, so the worktree doesn't start with uncommitted changes. It's reported as `tracked`.
 - **Metadata**: writes `.worktree.json`: `{ name, ticketId, tracker, branch, repos, created, sourceWorkspace }`.
   - `ticketId` comes from `--ticket`, else from the name/branch (`issues.ticketPattern`). `tracker` comes from `--tracker`, else `issues.kind`.
   - Older files with `linearId`/`mode` are still read (as `ticketId` + tracker `linear`).
