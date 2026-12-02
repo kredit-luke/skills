@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import type { SkillInfo } from "../../shared/api.ts";
 import { skillFile } from "./config.ts";
+import { writeAtomic } from "./atomic-write.ts";
 import { pluginSkillDirs } from "./plugin-skills.ts";
 
 // Subscription-first: new runs (manual and routine) pause when /usage says a
@@ -161,6 +162,19 @@ class Deck {
     fs.mkdirSync(path.dirname(this.settingsPath), { recursive: true });
     fs.writeFileSync(this.settingsPath, JSON.stringify(cur, null, 2));
     return cur;
+  }
+
+  /**
+   * Replace one team routine in deck.json, in place, keeping every other key and routine as it
+   * was. Throws when deck.json can't be read or has no routine with that id.
+   */
+  saveTeamRoutine(id: string, routine: Record<string, unknown>) {
+    const raw = JSON.parse(fs.readFileSync(this.configPath, "utf-8"));
+    const list = Array.isArray(raw.routines) ? raw.routines : [];
+    const i = list.findIndex((r: any) => String(r?.id ?? "") === id);
+    if (i < 0) throw new Error(`deck.json has no routine ${id}.`);
+    list[i] = routine;
+    writeAtomic(this.configPath, JSON.stringify(raw, null, 2) + "\n");
   }
 
   preset(id) {

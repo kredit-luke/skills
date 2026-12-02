@@ -50,7 +50,7 @@ export function blankDraft(): RoutineDraft {
   return {
     id: null, label: '', what: 'prompt', prompt: '', preset: '', args: {},
     when: 'at', at: '09:00', every: '2h', between: false, from: '08:00', to: '18:00',
-    days: 'weekdays', custom: ['mon'], mode: 'fresh', workspace: 'main', model: '', effort: '', catchUp: '',
+    days: 'weekdays', custom: ['mon'], mode: 'fresh', workspace: '', model: '', effort: '', catchUp: '',
     enabled: true, permissionMode: '',
   };
 }
@@ -72,7 +72,7 @@ export function draftFrom(r: Partial<RoutineView> & { prompt?: string }): Routin
   else if (r.days === 'weekdays' || r.days === 'weekends') d.days = r.days;
   else { d.days = 'custom'; d.custom = routineDays(r.days); }
   d.mode = r.mode === 'continue' ? 'continue' : 'fresh';
-  d.workspace = r.workspace || 'main';
+  d.workspace = r.workspace || '';
   d.model = r.model || '';
   d.effort = r.effort || '';
   d.catchUp = r.catchUpMinutes != null ? String(r.catchUpMinutes) : '';

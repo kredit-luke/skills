@@ -11,7 +11,9 @@ describe('loops.util', () => {
     expect(d.when).toBe('every');
     expect(d.between).toBe(true);
     expect(d.days).toBe('custom');
-    expect(draftToInput(d)).toEqual({ id: 'q', label: 'Queue', enabled: true, prompt: 'Check.', every: '2h', between: '08:00-18:00', days: ['mon', 'fri'], mode: 'continue', workspace: 'main', model: 'sonnet', catchUpMinutes: 30 });
+    expect(draftToInput(d)).toEqual({ id: 'q', label: 'Queue', enabled: true, prompt: 'Check.', every: '2h', between: '08:00-18:00', days: ['mon', 'fri'], mode: 'continue', model: 'sonnet', catchUpMinutes: 30 });
+    // No workspace stays none (a preset's own applies); one that's set is kept.
+    expect(draftToInput(draftFrom(view({ id: 'w', prompt: 'x', at: '09:00', workspace: 'docs' }))).workspace).toBe('docs');
   });
 
   it('keeps what the form doesn\'t show when a routine is edited and saved', () => {

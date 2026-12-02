@@ -62,6 +62,8 @@ export class DataService {
   readonly models = signal<ModelsView | null>(null);
   /** Routines, team and your own (live topic `routines`, the Loops page); null until they arrive. */
   readonly routines = signal<RoutineView[] | null>(null);
+  /** Team routines can be edited on this dashboard (RoutinesResponse.teamEditable). */
+  readonly teamRoutinesEditable = signal(false);
   /** Every run with a watch on, however old (RoutinesResponse.loops): the runs feed stops at 200. */
   readonly loopRuns = signal<RunMeta[]>([]);
   /** The Factory board (live topic `factory`); null until it arrives. */
@@ -185,6 +187,7 @@ export class DataService {
   /** The routines topic (or a routine route's answer): the routines and every run with a watch on. */
   applyRoutines(d: RoutinesResponse): void {
     this.routines.set(d.routines);
+    this.teamRoutinesEditable.set(d.teamEditable === true);
     if (d.loops) this.loopRuns.set(d.loops.map(normaliseRun));
   }
 

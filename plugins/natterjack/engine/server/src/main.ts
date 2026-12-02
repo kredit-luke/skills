@@ -1501,7 +1501,7 @@ function readRawBody(req: http.IncomingMessage, max: number, tooLarge = `Files c
 const routines = new Routines(path.join(LEDGER_DIR, "routines.json"), () => {
   const { routines: list, presets } = deck.config();
   return { routines: list, presets };
-});
+}, HOSTED ? null : (id, entry) => deck.saveTeamRoutine(id, entry));
 
 /** A routine's prompt: its preset filled in, or its own prompt. */
 function routinePrompt(r: Routine): string {
@@ -1544,7 +1544,7 @@ scheduler.start();
  * watch on however old it is (the runs topic carries only the newest 200).
  */
 function routinesView(): RoutinesResponse {
-  return { routines: scheduler.view(), loops: runs.list().filter(watchActive) };
+  return { routines: scheduler.view(), loops: runs.list().filter(watchActive), teamEditable: !HOSTED && !isReader() };
 }
 /** After a routine changed: every open page, now. */
 function routinesChanged(): RoutinesResponse {
@@ -2641,9 +2641,17 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (runMatch && runMatch[2] === "watch-stop") return sendJson(res, { run: runs.stopWatch(runMatch[1]) });
   // A check watch runs a command Claude wrote: nothing runs until you approve it here.
   if (runMatch && runMatch[2] === "watch-approve") return sendJson(res, { run: runs.approveWatch(runMatch[1], { startedAt: body.startedAt, command: body.command }) });
-  // Routines (the Loops page): your own are created, changed and deleted here; a team one can only be switched off for you.
+  // Routines (the Loops page): your own are created, changed and deleted here; a team one is changed in deck.json, or switched off for you.
   if (p === "/api/routines") {
-    const routine = routines.save(body.routine && typeof body.routine === "object" ? body.routine : body);
+    const input = body.routine && typeof body.routine === "object" ? body.routine : body;
+    const team = !!input.id && routines.isTeam(String(input.id));
+    if (team) {
+      // deck.json is the team's config: full access only, and never from a hosted dashboard's copy of the workspace.
+      if (HOSTED) return sendError(res, 403, "Team routines are changed from a local dashboard (deck.json in the repo); you can switch this one off for yourself.");
+      if (isReader()) return sendError(res, 403, "Changing a team routine needs full access; yours is read-only (Settings → Access).");
+    }
+    const routine = routines.save(input, { base: body.base });
+    if (team) live.refresh("deck");
     return sendJson(res, { routine, ...routinesChanged() });
   }
   if (p === "/api/routines/from-run") {

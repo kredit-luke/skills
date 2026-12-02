@@ -4,7 +4,8 @@
  * Team routines are deck.json `routines`; your own live in .claude/ledger/routines.json
  * with any team routine you switched off (or on) for yourself:
  *   { "routines": [Routine...], "team": { "<id>": { "enabled": false } } }
- * Both are re-read on every tick, so edits apply without a restart.
+ * Both are re-read on every tick, so edits apply without a restart. Editing a team routine
+ * rewrites its entry in deck.json (saveTeam), for everyone once that's committed.
  *
  * The scheduler checks every 30 s. Each routine has slots (an `at` time on its days, or
  * every N minutes lined up with local midnight, inside `between`); a slot fires at most once,
@@ -34,6 +35,22 @@ const ROUTED_MODEL_RE = /^(local|team)\/\S{1,160}$/;
 const TICK_WINDOW_MS = 60 * 1000;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const PERMISSION_MODES = ["auto", "acceptEdits", "dontAsk", "plan"];
+
+/** The keys checkRoutine keeps (routines.test.ts checks it); anything else in a deck.json routine is left alone when it's edited. */
+export const ROUTINE_KEYS = new Set(["id", "enabled", "label", "preset", "args", "prompt", "at", "every", "between", "days", "mode", "workspace", "model", "effort", "permissionMode", "catchUpMinutes"]);
+
+/** A routine's id as the page and the routes use it (deck.json may hold a number). */
+const idOf = (r: any): string => String(r?.id ?? "");
+
+/** Whether two routines are the same, on/off aside (both tidied by checkRoutine when they check out). */
+function sameRoutine(base: any, current: any): boolean {
+  const off = (x: any) => ({ ...(x && typeof x === "object" ? x : {}), enabled: false });
+  try { return JSON.stringify(checkRoutine(off(base))) === JSON.stringify(checkRoutine(off(current))); } catch { /* compare as stored */ }
+  // One doesn't check out: compare deck.json's own keys only (the page's view fields aren't in it).
+  const keys = Object.keys(current || {}).filter((k) => k !== "enabled");
+  const same = (k: string) => (k === "id" ? idOf(base) === idOf(current) : JSON.stringify(base?.[k]) === JSON.stringify(current[k]));
+  return keys.every(same) && Object.keys(base || {}).every((k) => k in (current || {}) || !ROUTINE_KEYS.has(k) || k === "enabled");
+}
 
 /** A label as a routine id: "Morning brief" → "morning-brief". */
 export function routineId(label: string): string {
@@ -206,10 +223,13 @@ export interface ResolvedRoutine { routine: Routine; source: "team" | "personal"
 export class Routines {
   file: string;
   team: () => { routines: any[]; presets: { id: string }[] };
+  /** Replace one team routine's entry in deck.json; without it, team routines can't be edited here. */
+  saveTeam: ((id: string, entry: Record<string, unknown>) => void) | null;
 
-  constructor(file: string, team: Routines["team"]) {
+  constructor(file: string, team: Routines["team"], saveTeam: Routines["saveTeam"] = null) {
     this.file = file;
     this.team = team;
+    this.saveTeam = saveTeam;
   }
 
   personal(): PersonalFile {
@@ -256,34 +276,68 @@ export class Routines {
     return this.list().find((r) => r.routine.id === id) || null;
   }
 
-  /** Create or replace one of your own routines. Returns it as saved. */
-  save(input: RoutineInput): Routine {
+  /** A routine from deck.json (the team's), not one of yours. */
+  isTeam(id: string): boolean {
+    return this.team().routines.some((r: any) => idOf(r) === id);
+  }
+
+  /**
+   * Create or replace one of your own routines, or change a team one (in deck.json, for
+   * everyone). `base` is a team routine as the form loaded it: if deck.json has changed it
+   * since, the save is refused rather than undoing that change. Returns it as saved.
+   */
+  save(input: RoutineInput, opts: { base?: unknown } = {}): Routine {
     const { presets, routines: teamList } = this.team();
     const mine = this.personal();
-    const teamIds = new Set(teamList.map((r: any) => String(r?.id || "")));
+    const teamIds = new Set(teamList.map((r: any) => idOf(r)));
     let id = String(input.id || "").trim();
     if (id) {
-      if (teamIds.has(id)) throw new Error("That's one of the team's routines (deck.json): you can switch it off for yourself, or change it in deck.json.");
-      if (!mine.routines.some((r) => r?.id === id)) throw new Error(`No routine ${id} of yours to change.`);
+      if (teamIds.has(id)) return this.saveTeamRoutine(id, input, teamList, presets, opts.base);
+      if (!mine.routines.some((r) => idOf(r) === id)) throw new Error(`No routine ${id} of yours to change.`);
     } else {
       const base = routineId(input.label || input.prompt || input.preset || "");
-      const taken = new Set([...teamIds, ...mine.routines.map((r) => String(r?.id || ""))]);
+      const taken = new Set([...teamIds, ...mine.routines.map((r) => idOf(r))]);
       id = base;
       for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
     }
     const routine = checkRoutine({ ...input, id }, { presets: presets.map((p) => p.id) });
-    const i = mine.routines.findIndex((r) => r?.id === id);
+    const i = mine.routines.findIndex((r) => idOf(r) === id);
     if (i >= 0) mine.routines[i] = routine;
     else mine.routines.push(routine);
     this._write(mine);
     return routine;
   }
 
+  /**
+   * A team routine changed from the page: written back to deck.json under the same id. Its
+   * team default for on/off stays as it was (the form shows yours, which may be overridden),
+   * keys the engine doesn't know are kept, and so is the entry's key order. A `days` the form
+   * only filled in with its default ("daily") isn't added.
+   */
+  private saveTeamRoutine(id: string, input: RoutineInput, teamList: any[], presets: { id: string }[], base: unknown): Routine {
+    if (!this.saveTeam) throw new Error("Team routines are changed in deck.json.");
+    const current = teamList.find((r: any) => idOf(r) === id) || {};
+    if (base !== undefined && sameRoutine(base, current) === false) {
+      throw new Error("This team routine was changed in deck.json since you opened it. Close the form and edit it again.");
+    }
+    const next: Record<string, unknown> = { ...checkRoutine({ ...input, id, enabled: current.enabled === true }, { presets: presets.map((p) => p.id), defaultEnabled: false }) };
+    if (current.enabled === undefined) delete next.enabled;
+    if (current.days === undefined && next.days === "daily") delete next.days;
+    const entry: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(current)) {
+      if (!ROUTINE_KEYS.has(k)) entry[k] = v;
+      else if (k in next) entry[k] = next[k];
+    }
+    for (const [k, v] of Object.entries(next)) if (!(k in entry)) entry[k] = v;
+    this.saveTeam(id, entry);
+    return this.get(id)?.routine || (next as unknown as Routine);
+  }
+
   /** Delete one of your own routines. */
   remove(id: string) {
     const mine = this.personal();
-    const i = mine.routines.findIndex((r) => r?.id === id);
-    if (i < 0) throw new Error(this.team().routines.some((r: any) => r?.id === id) ? "Team routines are removed in deck.json; you can switch this one off for yourself." : `No routine ${id}.`);
+    const i = mine.routines.findIndex((r) => idOf(r) === id);
+    if (i < 0) throw new Error(this.team().routines.some((r: any) => idOf(r) === id) ? "Team routines are removed in deck.json; you can switch this one off for yourself." : `No routine ${id}.`);
     mine.routines.splice(i, 1);
     this._write(mine);
   }
@@ -291,13 +345,13 @@ export class Routines {
   /** Switch a routine on or off: yours in place, a team one for you only. */
   setEnabled(id: string, on: boolean): Routine {
     const mine = this.personal();
-    const own = mine.routines.find((r) => r?.id === id);
+    const own = mine.routines.find((r) => idOf(r) === id);
     if (own) {
       own.enabled = on;
       this._write(mine);
       return this.get(id)!.routine;
     }
-    const team = this.team().routines.find((r: any) => r?.id === id);
+    const team = this.team().routines.find((r: any) => idOf(r) === id);
     if (!team) throw new Error(`No routine ${id}.`);
     if ((team.enabled === true) === on) delete mine.team[id];
     else mine.team[id] = { enabled: on };

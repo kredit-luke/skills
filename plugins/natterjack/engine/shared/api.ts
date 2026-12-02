@@ -665,7 +665,7 @@ export interface RoutineLast {
   manual?: boolean;
 }
 export interface RoutineView extends Routine {
-  /** deck.json (the team's, you can only switch it off for yourself) or your own. */
+  /** deck.json (the team's: Edit changes it there for everyone, on/off is for you only) or your own. */
   source: 'team' | 'personal';
   /** A team routine you switched off (or on) for yourself. */
   overridden?: boolean;
@@ -680,6 +680,8 @@ export interface RoutineView extends Routine {
 /** GET /api/routines */
 export interface RoutinesResponse {
   routines: RoutineView[];
+  /** Team routines can be edited here (deck.json): a local dashboard with full access. Older servers don't send it. */
+  teamEditable?: boolean;
   /** Every run with a watch on (PRs, a loop, a check), however old: the Loops page lists them. */
   loops?: RunMeta[];
   error?: string;
