@@ -253,7 +253,7 @@ export class Routines {
     const out: ResolvedRoutine[] = [];
     const seen = new Set<string>();
     const add = (raw: any, source: "team" | "personal") => {
-      const id = String(raw?.id || "");
+      const id = idOf(raw);
       if (seen.has(id)) return;
       seen.add(id);
       let routine: Routine;

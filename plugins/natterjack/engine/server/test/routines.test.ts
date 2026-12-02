@@ -146,14 +146,19 @@ test("Routines: a team edit keeps unknown keys and key order, adds no defaults, 
     team.push({ id: "broken", preset: "brief", at: "25:00" });
     store.save({ id: "broken", preset: "brief", at: "08:00" }, { base: { id: "broken", preset: "brief", at: "25:00", enabled: false } });
     assert.equal(team[1].at, "08:00");
-    // A numeric id in deck.json is the same routine everywhere: edited, switched off, not deletable.
+    // A numeric id in deck.json is the same routine everywhere: switched off, not deletable, edited.
     team.push({ id: 7, preset: "brief", at: "25:00", enabled: true });
     assert.equal(store.isTeam("7"), true);
-    store.save({ id: "7", preset: "brief", at: "07:00", enabled: true }, { base: { id: "7", preset: "brief", at: "25:00", enabled: true } });
-    assert.equal(team[2].at, "07:00");
-    store.setEnabled("7", false);
+    store.setEnabled("7", false); // while deck.json still holds the number
     assert.equal(store.get("7")!.routine.enabled, false);
     assert.throws(() => store.remove("7"), /deck\.json/);
+    store.save({ id: "7", preset: "brief", at: "07:00", enabled: true }, { base: { id: "7", preset: "brief", at: "25:00", enabled: true } });
+    assert.equal(team[2].at, "07:00");
+    // Id 0 too: its override is stored and read under "0", so switching it off takes it off the schedule.
+    team.push({ id: 0, preset: "brief", at: "06:00", enabled: true });
+    store.setEnabled("0", false);
+    assert.deepEqual(store.personal().team["0"], { enabled: false });
+    assert.equal(store.get("0")!.routine.enabled, false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
