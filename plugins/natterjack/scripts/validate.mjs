@@ -262,6 +262,10 @@ export function validate(root) {
       const problem = redirectProblem(mtg.redirectUri.trim());
       if (problem) err("meetings.json", `"redirectUri" ${problem}: ${mtg.redirectUri.trim()}`);
     }
+    // ticketSkill: the engine ignores a name that isn't one (meetingsTicketSkill), so say so here.
+    const skill = typeof mtg.ticketSkill === "string" ? mtg.ticketSkill.trim().replace(/^\//, "") : "";
+    if ((mtg.ticketSkill != null && typeof mtg.ticketSkill !== "string") || (skill && !/^[A-Za-z0-9][\w.:/-]{0,79}$/.test(skill)))
+      err("meetings.json", '"ticketSkill" must be a skill\'s name, e.g. "ticket-standards" or "my-plugin:tickets", or left out');
     // Only when it's left out (null, absent or blank): a non-string is already an error above.
     const noClientId = mtg.clientId == null || (typeof mtg.clientId === "string" && !mtg.clientId.trim());
     if (source === "roam" && noClientId) warn("meetings.json", 'no "clientId" (the team\'s Roam OAuth app), so there\'s no Sign in with Roam: people can only paste a personal access token');
