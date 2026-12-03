@@ -27,6 +27,9 @@ import { TICKETS_FILE, meetingMarker } from "./tickets.ts";
 /** The issue tracker the run may create tickets in; kind "none" = no tracker, so it only proposes. */
 export interface PromptTracker { kind: string; label: string; teams: string[] }
 
+/** The team's ticket skill: its name, and its SKILL.md when the workspace has it (findSkill), for agents that don't load skills by name. */
+export interface PromptTicketSkill { name: string; file: string | null }
+
 /** The meeting tool the meeting came from: kind names the marker, label is the tickets' label ("Roam"). */
 export interface PromptSource { kind: string; label: string }
 
@@ -137,8 +140,13 @@ function actionItems(m: MeetingDetail, max: number): { lines: string[]; cut: boo
  * The prompt for a meeting's Ask agent run, and the file to attach to it (null: nothing to
  * attach, i.e. no transcript and nothing cut). Pure: `nonce` is only a parameter for tests.
  */
-export function meetingAsk(opts: { meeting: MeetingDetail; source: PromptSource; transcript: TranscriptResult; tracker: PromptTracker; budget?: number; blockBudget?: number; nonce?: string }): { prompt: string; file: { name: string; content: string } | null } {
+export function meetingAsk(opts: { meeting: MeetingDetail; source: PromptSource; transcript: TranscriptResult; tracker: PromptTracker; ticketSkill?: PromptTicketSkill | null; budget?: number; blockBudget?: number; nonce?: string }): { prompt: string; file: { name: string; content: string } | null } {
   const { meeting: m, tracker, source } = opts;
+  // The team's ticket skill (meetings.json ticketSkill): its templates, checks and questions replace the generic draft.
+  // Its file, when the workspace has it, is named too: Copilot and Codex only load a skill a prompt starts with.
+  const skill = opts.ticketSkill?.name || null;
+  const skillWhere = opts.ticketSkill?.file ? ` (its instructions are in ${opts.ticketSkill.file}: read the whole file first)` : "";
+  const skillMissing = "If you can't load that skill, say so, and draft with a title, a description and acceptance criteria instead.";
   const budget = opts.budget ?? TRANSCRIPT_BUDGET;
   const blockBudget = opts.blockBudget ?? MEETING_BLOCK_BUDGET;
   const nonce = opts.nonce ?? crypto.randomBytes(6).toString("hex");
@@ -211,8 +219,9 @@ export function meetingAsk(opts: { meeting: MeetingDetail; source: PromptSource;
   const keyHint = tracker.kind === "github" ? "<repo name>#<number>, e.g. api#42" : "e.g. ENG-12";
   const afterCreate = [
     labelLine,
+    ...(skill ? [`Give each one the labels and description content the ${skill} skill adds when it creates a ticket, too.`] : []),
     ...(marker ? [
-      `End each one's description with this line, putting in the meeting's title from the data above: From ${tagLabel} meeting: <title>, ${date} · ref ${marker}`,
+      `End each one's description with this line${skill ? ", after anything the skill puts at the end" : ""}, putting in the meeting's title from the data above: From ${tagLabel} meeting: <title>, ${date} · ref ${marker}`,
       `Keep "ref ${marker}" exactly as written: it's how the dashboard finds tickets made from this meeting.`,
       `Then write ${TICKETS_FILE} in your outputs folder (the DASHBOARD_OUTPUTS environment variable): a JSON array with one {"key", "url", "title"} per ticket you created, key being its id in ${label} (${keyHint}). Only tickets you actually created; if none, don't write it.`,
     ] : []),
@@ -225,10 +234,13 @@ export function meetingAsk(opts: { meeting: MeetingDetail; source: PromptSource;
         "1. Pick the action items worth a ticket. Skip ones already done, and ones that aren't work on this codebase (say why in a line).",
         "2. For each one you keep, find the code it touches: look at the repos and name the files.",
         `3. Check ${label}${teams} for an existing ticket that already covers it. If there is one, name it instead of proposing a new one.`,
-        "4. Propose each new ticket: a title, a description and acceptance criteria.",
+        skill
+          ? `4. Draft each new ticket by following the ${skill} skill${skillWhere}: its templates, and every check it runs before a ticket is created. Wherever it would ask the person something, ask it in step 6's question block instead (one round for all the tickets, each question saying which ticket it's about), and show the drafts with what its checks found. ${skillMissing}`
+          : "4. Propose each new ticket: a title, a description and acceptance criteria.",
         "5. Change no files and create nothing yet: no tickets, comments, branches or commits.",
-        "6. End your turn with the question block, asking which tickets to create, with the options: create all of them, choose which ones, or none.",
+        `6. End your turn with the question block, asking which tickets to create, with the options: create all of them, choose which ones, or none${skill ? ", plus the skill's questions" : ""}.`,
         "",
+        ...(skill ? [`After the answer, write the answers into the drafts the way the ${skill} skill says, including questions the person left unanswered.`] : []),
         `After the answer, create only the tickets the person approved, in ${label} through its connector, and nothing else.`
           + " Don't assign them to anyone: the suggested owner is the meeting tool's guess, so mention it in the description instead.",
         ...afterCreate,
@@ -237,7 +249,9 @@ export function meetingAsk(opts: { meeting: MeetingDetail; source: PromptSource;
         "What to do:",
         "1. Pick the action items worth a ticket. Skip ones already done, and ones that aren't work on this codebase (say why in a line).",
         "2. For each one you keep, find the code it touches: look at the repos and name the files.",
-        "3. Propose each ticket: a title, a description and acceptance criteria, ready to copy into an issue tracker.",
+        skill
+          ? `3. Propose each ticket by following the ${skill} skill's templates${skillWhere}, ready to copy into an issue tracker. ${skillMissing}`
+          : "3. Propose each ticket: a title, a description and acceptance criteria, ready to copy into an issue tracker.",
         "",
         "No issue tracker is set up for this dashboard, so propose only: change no files and create nothing anywhere.",
         "Mention each item's suggested owner in its description; it's the meeting tool's guess, not an assignment.",
@@ -286,7 +300,7 @@ export interface MeetingAskBody { agent?: unknown; model?: unknown; effort?: unk
  * said so in the prompt, and doesn't stop the run), the prompt, and the launch request. The
  * caller stages `file` as an attachment and adds its id before launching.
  */
-export async function meetingAskLaunch(source: MeetingSource, id: string, tracker: PromptTracker, body: MeetingAskBody): Promise<{ request: LaunchRequest; file: { name: string; content: string } | null }> {
+export async function meetingAskLaunch(source: MeetingSource, id: string, tracker: PromptTracker, body: MeetingAskBody, ticketSkill: PromptTicketSkill | null = null): Promise<{ request: LaunchRequest; file: { name: string; content: string } | null }> {
   // The id asked for (checked by the route) names the marker and the run's meeting, whatever the tool echoes back.
   const meeting = { ...(await source.meeting(id)), id };
   const names = new Map(meeting.participants.map((x) => [x.id, x.name] as [string, string]));
@@ -294,7 +308,7 @@ export async function meetingAskLaunch(source: MeetingSource, id: string, tracke
     (text) => ({ text }),
     (e) => ({ error: String((e && (e.code || e.message)) || "error") }),
   );
-  const { prompt, file } = meetingAsk({ meeting, source: { kind: source.kind, label: source.label }, transcript, tracker });
+  const { prompt, file } = meetingAsk({ meeting, source: { kind: source.kind, label: source.label }, transcript, tracker, ticketSkill });
   const request: LaunchRequest = {
     prompt, label: `Meeting: ${oneLine(meeting.title, 51) || "(untitled)"}`, planMode: false, workspace: "main", trigger: "meetings", meetingId: id,
     model: typeof body.model === "string" ? body.model : undefined,

@@ -158,6 +158,22 @@ export function meetingsConfig(dir?: string): MeetingsConfig | null {
   return { source, label, clientId, redirectUri, error: problem, signInProblem };
 }
 
+/** A skill name as Claude Code takes it: `name`, `plugin:name` or a directory-scoped `dir/name`. */
+export const SKILL_NAME_RE = /^[A-Za-z0-9][\w.:/-]{0,79}$/;
+
+/**
+ * meetings.json `ticketSkill`: the skill an Ask run follows to draft and create tickets (the
+ * team's ticket standards), or null. Read apart from meetingsConfig so changing it never
+ * replaces the source (which would cancel a pending sign-in). A name that isn't one is ignored;
+ * validate reports it.
+ */
+export function meetingsTicketSkill(dir?: string): string | null {
+  const { data } = readConfigFile("meetings.json", dir);
+  const raw = data && typeof data === "object" && !Array.isArray(data) ? data.ticketSkill : null;
+  const name = typeof raw === "string" ? raw.trim().replace(/^\//, "") : "";
+  return SKILL_NAME_RE.test(name) ? name : null;
+}
+
 /**
  * The configured meeting tool. Re-reads meetings.json each call and keeps one
  * instance per settings, so edits apply without a restart.

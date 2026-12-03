@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_REDIRECT_URI, Meetings, NoSource, meetingsConfig, supportedSources } from "../src/meetings/index.ts";
+import { DEFAULT_REDIRECT_URI, Meetings, NoSource, meetingsConfig, meetingsTicketSkill, supportedSources } from "../src/meetings/index.ts";
 import { RoamError } from "../src/meetings/roam-api.ts";
 import { NOT_CONNECTED } from "../src/meetings/roam-auth.ts";
 
@@ -25,6 +25,28 @@ test("no meetings.json: not configured, and no Meetings page", () => {
   assert.equal(m.get(), null);
   assert.equal(m.boot(), null);
   assert.equal(m.status().configured, false);
+});
+
+test("meetings.json: ticketSkill is a skill's name or null, and changing it keeps the source (and any sign-in)", () => {
+  assert.equal(meetingsTicketSkill(path.join(CFG, "nowhere")), null);
+  const m = new Meetings(CFG, CTX);
+  write({ source: "roam" });
+  const before = m.get();
+  assert.equal(meetingsTicketSkill(CFG), null);
+  write({ source: "roam", ticketSkill: " /team-ticket-standards " });
+  assert.equal(meetingsTicketSkill(CFG), "team-ticket-standards");
+  assert.equal(m.get(), before, "the source isn't replaced");
+  for (const ok of ["my-plugin:tickets", "apps/web:tickets"]) {
+    write({ source: "roam", ticketSkill: ok });
+    assert.equal(meetingsTicketSkill(CFG), ok);
+  }
+  for (const bad of ["", "   ", 7, null, "two words", "rm -rf", "x\ny", "a".repeat(81), "-flag"]) {
+    write({ source: "roam", ticketSkill: bad });
+    assert.equal(meetingsTicketSkill(CFG), null, JSON.stringify(bad));
+  }
+  write("{ not json");
+  assert.equal(meetingsTicketSkill(CFG), null);
+  fs.rmSync(path.join(CFG, "meetings.json"));
 });
 
 test("roam: configured and not connected; sign-in follows clientId; reading says connect first", async () => {

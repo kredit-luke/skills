@@ -53,7 +53,7 @@ import { usageSummary } from "./usage-summary.ts";
 import { AppLauncher, appsConfig } from "./apps.ts";
 import { LiveHub } from "./live.ts";
 import { Trackers } from "./issues/index.ts";
-import { MEETING_ID_RE, Meetings, meetingsErrorStatus, type MeetingSource } from "./meetings/index.ts";
+import { MEETING_ID_RE, Meetings, meetingsErrorStatus, meetingsTicketSkill, type MeetingSource } from "./meetings/index.ts";
 import { launchWithFile, meetingAskLaunch } from "./meetings/prompt.ts";
 import { MeetingTicketLinks, MeetingTickets, TICKETS_FILE, recordRunTickets } from "./meetings/tickets.ts";
 import { readLinks, saveLink, deleteLink, readRepoReadme } from "./links.ts";
@@ -71,6 +71,7 @@ import { ACCESS_LOCKED, accessInfo, lockedAccess, lockedRole, parseAccess, readP
 import { DocSites, docAreas, docSources } from "./docs.ts";
 import { Knowledge } from "./knowledge/index.ts";
 import { agentOf, agentStatuses, isAgentId, type AgentId, type AgentStatus } from "./agents/index.ts";
+import { findSkill } from "./agents/skills.ts";
 import { addAgentServer, addArgs, agentServerName, claudeServersToCopy, listAgentServers, needsTerminal, removeAgentServer, signInSupport, terminalCommand, type OtherAgent } from "./agents/mcp.ts";
 import { checkConfig } from "./connections.ts";
 import { KNOWLEDGE_TOOLS, addStoreSource, chosenTools, saveTools } from "./knowledge/tools.ts";
@@ -1149,7 +1150,10 @@ async function sendMeetings(res: http.ServerResponse, fn: (source: MeetingSource
  */
 async function meetingAsk(source: MeetingSource, id: string, body: Record<string, any>): Promise<RunMeta> {
   const tcfg = trackers.config();
-  const { request, file } = await meetingAskLaunch(source, id, { kind: tcfg.kind, label: tcfg.label, teams: deck.config().issues.teams || [] }, body);
+  // The ticket skill's file too, when the workspace has it: Copilot and Codex don't load a skill by name.
+  const skillName = meetingsTicketSkill(meetings.dir);
+  const ticketSkill = skillName ? { name: skillName, file: findSkill(MAIN_WORKSPACE_PATH, skillName)?.rel ?? null } : null;
+  const { request, file } = await meetingAskLaunch(source, id, { kind: tcfg.kind, label: tcfg.label, teams: deck.config().issues.teams || [] }, body, ticketSkill);
   return launchWithFile(request, file, {
     stage: (name, data) => attachments.stage(name, data),
     launch: (r) => launchRun(r, "meetings"),
