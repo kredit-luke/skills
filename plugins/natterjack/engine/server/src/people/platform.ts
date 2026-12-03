@@ -6,6 +6,7 @@
 
 import type { HostingConfig, Profile } from "./config.ts";
 import type { Runner } from "./cli.ts";
+import type { PodStatus } from "./pod-status.ts";
 import { Kubernetes } from "./kubernetes.ts";
 import { AppService } from "./app-service.ts";
 
@@ -46,6 +47,12 @@ export interface Platform {
   stop(d: Dashboard): Promise<string>;
   /** Remove it, and what it keeps (volume, file share) unless keepData. */
   remove(d: Dashboard, keepData: boolean, dryRun: boolean): Promise<string>;
+  /**
+   * What a running dashboard started with (pod-status.ts). Rejects with the reason when it
+   * can't be read, with `old: true` when there's no status file (an engine from before this check).
+   * Platforms that can't look inside a dashboard leave it out.
+   */
+  podStatus?(d: Dashboard): Promise<PodStatus>;
 }
 
 export function makePlatform(cfg: HostingConfig, run: Runner): Platform {

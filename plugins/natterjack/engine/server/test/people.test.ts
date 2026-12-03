@@ -11,6 +11,7 @@ import { makeDirectory, type Fetcher } from "../src/people/directory.ts";
 import { Roster, describe } from "../src/people/roster.ts";
 import { People, uniqueSlug } from "../src/people/index.ts";
 import { parseJsonStream, type CliResult, type Runner } from "../src/people/cli.ts";
+import { parsePodStatus, writePodStatus } from "../src/people/pod-status.ts";
 
 const ok = (stdout = ""): CliResult => ({ ok: true, code: 0, stdout, stderr: "" });
 const bad = (stderr: string, code: number | string = 1): CliResult => ({ ok: false, code, stdout: "", stderr });
@@ -57,6 +58,8 @@ function world(cfg = "") {
     commits: [] as string[][],
     calls: [] as string[],
     applies: [] as any[],
+    /** What `kubectl exec <pod> -- cat /tmp/natterjack-status.json` answers, by pod (none: no file). */
+    pods: {} as Record<string, CliResult>,
   };
   const run: Runner = async (name, args, opts = {}) => {
     const a = args.join(" ");
@@ -87,6 +90,7 @@ function world(cfg = "") {
         }
         return ok("statefulset.apps/x configured\n");
       }
+      if (r.startsWith("exec")) return state.pods[rest[1]] || bad("cat: /tmp/natterjack-status.json: No such file or directory");
       if (r.startsWith("scale")) {
         const [, target, rep] = /statefulset\/(\S+) --replicas=(\d)/.exec(r)!;
         const s = state.statefulsets.find((x) => x.metadata.name === target)!;
@@ -735,4 +739,50 @@ test("Roles: add, change and remove the team's roles in workspace.json; commit i
   assert.match((await g("diff", "--cached", "--name-only")).stdout, /other\.txt/, "what else was staged stays staged");
 
   assert.deepEqual(describeRoles({ roles: { a: { label: "A" } }, name: "x" }, { roles: {}, name: "y" }), ["Removed the A role", "Other changes to workspace.json"]);
+});
+
+// ---------------------------------------------------------------- engine version on hosted pods
+
+test("pod status: the pod writes its version and how the workspace update went; parse checks it", () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "nj-status-")), "status.json");
+  writePodStatus("0.35.0", { NATTERJACK_WORKSPACE_UPDATE: "failed: GIT_TOKEN was refused" }, file);
+  const s = parsePodStatus(fs.readFileSync(file, "utf-8"))!;
+  assert.deepEqual([s.version, s.workspaceUpdate], ["0.35.0", "failed: GIT_TOKEN was refused"]);
+  writePodStatus("0.35.0", {}, file);
+  assert.equal(parsePodStatus(fs.readFileSync(file, "utf-8"))!.workspaceUpdate, null, "nothing to update from");
+  assert.equal(parsePodStatus("not json"), null);
+  assert.equal(parsePodStatus(JSON.stringify({ version: "x" })), null);
+});
+
+test("People: a running dashboard shows its engine, flagged when it's older or its pull failed", async () => {
+  const { root, cfg } = workspace({ ...HOSTING, directory: { type: "manual" } });
+  const { run, fetcher, state } = world(cfg);
+  const people = new People(root, { run, fetcher, configDir: cfg, version: "0.35.0" });
+  const sts = (p: string, ready = true) => ({ metadata: { name: `dashboard-${p}`, labels: { person: p }, annotations: { "natterjack/owner": `${p}@acme.com` } }, spec: { replicas: 1, serviceName: `dashboard-${p}`, volumeClaimTemplates: [{ metadata: { name: "data" } }] }, status: { readyReplicas: ready ? 1 : 0 } });
+  state.statefulsets.push(sts("ana"), sts("bo"), sts("cy"), sts("dee"), sts("ed"), sts("fay", false));
+  const status = (version: string, workspaceUpdate: string | null) => ok(JSON.stringify({ version, workspaceUpdate, startedAt: "2026-12-01T00:00:00Z" }));
+  state.pods["dashboard-ana-0"] = status("0.35.0", "updated");
+  state.pods["dashboard-bo-0"] = status("0.20.1", "updated");
+  state.pods["dashboard-cy-0"] = status("0.20.1", "failed: GIT_TOKEN was refused");
+  // dee has no status file: an engine from before the check.
+  state.pods["dashboard-ed-0"] = bad('Error from server (Forbidden): pods "dashboard-ed-0" is forbidden: cannot create resource "pods/exec"');
+
+  const rows = Object.fromEntries((await people.view()).rows.map((r) => [r.email.split("@")[0], r.engine]));
+  assert.deepEqual(rows.ana, { version: "0.35.0", workspaceUpdate: "updated", behind: false, error: null });
+  assert.deepEqual(rows.bo, { version: "0.20.1", workspaceUpdate: "updated", behind: true, error: null }, "older than this machine's");
+  assert.equal(rows.cy!.behind, true, "its pull failed");
+  assert.deepEqual([rows.dee!.version, rows.dee!.behind], [null, true]);
+  assert.match(rows.dee!.error!, /before the version check/);
+  assert.deepEqual([rows.ed!.version, rows.ed!.behind], [null, false], "can't tell isn't behind");
+  assert.match(rows.ed!.error!, /pods\/exec/);
+  assert.equal(rows.fay, null, "not ready: not asked");
+  assert.ok(state.calls.some((c) => c === "kubectl --context ctx --namespace dashboards exec dashboard-ana-0 -c dashboard -- cat /tmp/natterjack-status.json"));
+
+  // Shares the cluster listing's cache: a second load asks nobody again; Refresh does.
+  const execs = () => state.calls.filter((c) => c.includes(" exec ")).length;
+  const before = execs();
+  await people.view();
+  assert.equal(execs(), before);
+  await people.view(true);
+  assert.equal(execs(), before + 5);
 });

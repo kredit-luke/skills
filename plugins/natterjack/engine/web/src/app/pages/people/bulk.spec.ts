@@ -4,7 +4,7 @@ import { ACTION_LABEL, appliesTo, bulkBody, bulkSummary, bulkTitle, managed, row
 
 const row = (p: Partial<PersonRow> = {}): PersonRow => ({
   email: 'a@x.com', name: 'A', active: true, state: 'running', stateError: null, slug: 'a', profile: 'std',
-  needsUpdate: false, role: null, access: null, provisionedAt: null, provisionedBy: null, ...p,
+  needsUpdate: false, engine: null, role: null, access: null, provisionedAt: null, provisionedBy: null, ...p,
 });
 
 describe('bulk skipReason', () => {

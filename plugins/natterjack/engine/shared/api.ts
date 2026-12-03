@@ -2118,12 +2118,21 @@ export interface PersonRow {
   /** Why the state is 'unknown': the platform's error, e.g. a lapsed az or kubectl sign-in (null otherwise). */
   stateError: string | null;
   slug: string | null; profile: string | null; needsUpdate: boolean;
+  /** What their running dashboard started with; null when it isn't running and ready, or the platform can't tell. */
+  engine: PersonEngine | null;
   /** The workspace role assigned to them (DASHBOARD_ROLE); null: they pick their own. */
   role: string | null;
   /** Their access over their role's default (DASHBOARD_ACCESS); null: the role's. */
   access: Access | null;
   provisionedAt: string | null; provisionedBy: string | null;
 }
+/**
+ * A hosted dashboard's engine comes from the workspace it pulls at start, so it can be older
+ * than its template and image say. `behind`: older than this machine's, or its last start
+ * couldn't update the workspace (`workspaceUpdate` "failed[: reason]"). `error`: why the
+ * version couldn't be read.
+ */
+export interface PersonEngine { version: string | null; workspaceUpdate: string | null; behind: boolean; error: string | null }
 /** One of the team's roles on the People page; `access` is the default it gives, `people` how many in the roster have it. */
 export interface PeopleRole { id: string; label: string; description: string; access: Access; outputStyle: string | null; people: number }
 /** people.json and its git state (GET /api/people .roster; POST /api/people/commit returns it). */

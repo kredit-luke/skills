@@ -19,6 +19,8 @@ import { makeDirectory, type DirectoryPerson, type Fetcher } from "./directory.t
 import { makePlatform, type Dashboard, type Platform } from "./platform.ts";
 import { Roster, type RosterDoc, type RosterPerson, type RosterStatus } from "./roster.ts";
 import { Roles, type RoleEdit, type RoleRow, type RolesStatus } from "./roles.ts";
+import type { PodStatus } from "./pod-status.ts";
+import { newer } from "../update-check.ts";
 
 export type PersonState = "not-set-up" | "running" | "starting" | "stopped" | "left" | "missing" | "unmanaged" | "unknown";
 
@@ -33,12 +35,30 @@ export interface PersonRow {
   slug: string | null;
   profile: string | null;
   needsUpdate: boolean;
+  /** What their running dashboard started with; null when it isn't running and ready, or the platform can't tell. */
+  engine: EngineStatus | null;
   /** The workspace role assigned to them (DASHBOARD_ROLE); null: they pick their own. */
   role: string | null;
   /** Their access, assigned over their role's default (DASHBOARD_ACCESS); null: the role's. */
   access: "full" | "read" | null;
   provisionedAt: string | null;
   provisionedBy: string | null;
+}
+
+/**
+ * A hosted dashboard's engine comes from the workspace it pulls when it starts, so a pull that
+ * failed, or a pod that hasn't restarted since a release, runs an older engine than the
+ * template and image say. Stop and Start brings it up to date once the pull works.
+ */
+export interface EngineStatus {
+  /** The engine version it runs; null when it couldn't be read (see error). */
+  version: string | null;
+  /** How updating the workspace went when it started: "updated", "failed[: reason]", or null. */
+  workspaceUpdate: string | null;
+  /** Its engine is older than this machine's, or its last start couldn't update the workspace. */
+  behind: boolean;
+  /** Why the version couldn't be read. */
+  error: string | null;
 }
 
 export interface PeopleView {
@@ -90,10 +110,15 @@ export class People {
   private dirCache: { key: string; at: number; people: DirectoryPerson[] } | null = null;
   private platformCache: { key: string; p: Platform } | null = null;
   private clusterCache: { p: Platform; at: number; list: Map<string, Dashboard> } | null = null;
+  /** Read for one cluster listing, so they're asked again exactly when the listing is. */
+  private statusCache: { list: Map<string, Dashboard>; statuses: Promise<Map<string, EngineStatus>> } | null = null;
+  /** This machine's engine version, which a hosted one is compared with. */
+  private readonly version: string | null;
   private me: string | null = null;
 
-  constructor(workspaceRoot: string, opts: { run?: Runner; fetcher?: Fetcher; configDir?: string; roles?: () => RoleConfig[] } = {}) {
+  constructor(workspaceRoot: string, opts: { run?: Runner; fetcher?: Fetcher; configDir?: string; roles?: () => RoleConfig[]; version?: string } = {}) {
     this.root = workspaceRoot;
+    this.version = opts.version || null;
     this.run = opts.run || runCli;
     this.fetcher = opts.fetcher;
     this.configDir = opts.configDir || CONFIG_DIR;
@@ -125,6 +150,27 @@ export class People {
     const list = await k.list();
     this.clusterCache = { p: k, at: Date.now(), list };
     return list;
+  }
+
+  /** What each running, ready dashboard started with, by email (one exec per pod, at once). */
+  private engines(k: Platform, list: Map<string, Dashboard>): Promise<Map<string, EngineStatus>> {
+    if (this.statusCache?.list === list) return this.statusCache.statuses;
+    const read = k.podStatus?.bind(k);
+    const statuses = (async () => {
+      const out = new Map<string, EngineStatus>();
+      if (!read) return out;
+      await Promise.all([...list.values()].filter((d) => d.running && d.ready).map(async (d) => {
+        out.set(d.owner, await read(d).then((s) => this.engineStatus(s), (e) => ({ version: null, workspaceUpdate: null, behind: !!e?.old, error: String(e?.message || e) })));
+      }));
+      return out;
+    })();
+    this.statusCache = { list, statuses };
+    return statuses;
+  }
+
+  private engineStatus(s: PodStatus): EngineStatus {
+    const failed = !!s.workspaceUpdate?.startsWith("failed");
+    return { version: s.version, workspaceUpdate: s.workspaceUpdate, behind: failed || (!!this.version && newer(this.version, s.version)), error: null };
   }
 
   private async directory(cfg: HostingConfig, force: boolean): Promise<DirectoryPerson[]> {
@@ -162,6 +208,7 @@ export class People {
     // A roster row the platform didn't answer for shows this, the fix carried in it (the page shows only the message).
     const ce = cluster ? null : errors.find((e) => e.source === "cluster")!;
     const clusterError = ce && (ce.fix && !ce.message.includes(ce.fix) ? `${ce.message} (${ce.fix})` : ce.message);
+    const engines = cluster ? await this.engines(k, cluster) : new Map<string, EngineStatus>();
 
     const byEmail = new Map((directory || []).map((p) => [p.email, p]));
     const emails = new Set<string>([...byEmail.keys(), ...Object.keys(doc?.people || {}), ...(cluster?.keys() || [])]);
@@ -189,7 +236,7 @@ export class People {
       rows.push({
         email, name: d?.name || r?.name || email, active, state,
         stateError: state === "unknown" ? clusterError : null,
-        slug: r?.slug || c?.slug || null, profile: r?.profile || c?.profile || null, needsUpdate, role: r?.role || null, access: r?.access || null,
+        slug: r?.slug || c?.slug || null, profile: r?.profile || c?.profile || null, needsUpdate, engine: engines.get(email) || null, role: r?.role || null, access: r?.access || null,
         provisionedAt: r?.provisionedAt || null, provisionedBy: r?.provisionedBy || null,
       });
     }
