@@ -26,6 +26,34 @@ export function isRateLimited(message: string): boolean {
   return message.includes(RATE_LIMITED) || /secondary rate limit|rate limit exceeded/i.test(message);
 }
 
+/** The pause before a rate-limited search is tried once more. */
+export const RATE_LIMIT_RETRY_MS = 5000;
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * gh searches sent one at a time (await each). GitHub's secondary rate limit turns away bursts of
+ * searches: a rate-limited one is tried once more after a pause; if it's still turned away (or
+ * `limited` says the limit is already on) the rest aren't sent, since each one sent while limited
+ * keeps the limit on longer, and `state.skipped` names them. Other failures go to `errors`.
+ */
+export function searchesInTurn(run: (args: string[]) => Promise<any>, sleep: (ms: number) => Promise<void> = pause, limited = false) {
+  const state = { limited, skipped: [] as string[] };
+  const search = async (what: string, args: string[], errors: string[]): Promise<any> => {
+    if (state.limited) { state.skipped.push(what); return null; }
+    try {
+      return await run(args).catch(async (e) => {
+        if (!isRateLimited(e.message)) throw e;
+        await sleep(RATE_LIMIT_RETRY_MS);
+        return run(args);
+      });
+    } catch (e: any) {
+      if (isRateLimited(e.message)) { state.limited = true; state.skipped.push(what); } else errors.push(`${what}: ${e.message}`);
+      return null;
+    }
+  };
+  return { state, search };
+}
+
 /** Runs gh and returns its output as text. A rate-limited call fails with RATE_LIMITED, not GitHub's paragraph. */
 export function ghText(args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -76,10 +104,12 @@ class Inbox {
 
   /** More items from elsewhere in the dashboard (the Factory's notices), read on each get. */
   extra: () => any[];
+  io: { gh: (args: string[]) => Promise<any>; sleep: (ms: number) => Promise<void> };
 
-  constructor(runs, extra: () => any[] = () => []) {
+  constructor(runs, extra: () => any[] = () => [], io: Partial<Inbox["io"]> = {}) {
     this.runs = runs;
     this.extra = extra;
+    this.io = { gh, sleep: pause, ...io };
     this.cache = null;
     this.inflight = null;
   }
@@ -88,9 +118,12 @@ class Inbox {
     const items = [];
     const errors = [];
 
-    // One search at a time: GitHub's secondary rate limit turns away bursts of searches.
-    const mine = await gh(["search", "prs", "--author=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,isDraft"]).catch((e) => { errors.push(`my PRs: ${e.message}`); return []; });
-    const reviews = await gh(["search", "prs", "--review-requested=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,author"]).catch((e) => { errors.push(`review requests: ${e.message}`); return []; });
+    const gh = this.io.gh;
+    const turn = searchesInTurn((args) => gh(["search", "prs", ...args]), this.io.sleep);
+    const mine = (await turn.search("my PRs", ["--author=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,isDraft"], errors)) || [];
+    const reviews = (await turn.search("review requests", ["--review-requested=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,author"], errors)) || [];
+    // "<search>: <RATE_LIMITED>" for each one the limit kept from being read (the Standup page reads these).
+    for (const what of turn.state.skipped) errors.push(`${what}: ${RATE_LIMITED}`);
 
     for (const pr of reviews || []) {
       items.push({
@@ -103,8 +136,9 @@ class Inbox {
       });
     }
 
+    // Not while limited: these calls would keep the limit on.
     const details = await Promise.all(
-      (mine || []).slice(0, MAX_PR_DETAIL_LOOKUPS).map((pr) =>
+      (turn.state.limited ? [] : mine).slice(0, MAX_PR_DETAIL_LOOKUPS).map((pr) =>
         gh(["pr", "view", String(pr.number), "--repo", pr.repository.nameWithOwner, "--json", "reviewDecision,mergeable,statusCheckRollup"])
           .then((d) => ({ pr, d }))
           .catch(() => ({ pr, d: null }))
@@ -190,7 +224,8 @@ class Inbox {
     return items;
   }
 
-  async get(force = false) {
+  /** `wait`: when a refresh is due or running, wait for it rather than answering from the stale cache. */
+  async get(force = false, wait = false) {
     const host = workspaceConfig().codeHost;
     const fresh = this.cache && this.cache.host === host.kind && Date.now() - this.cache.fetchedAt < INBOX_TTL_MS;
     if (!fresh || force) {
@@ -206,6 +241,7 @@ class Inbox {
       // Serve stale data immediately when we have it; block only on the first load.
       if (!this.cache || force) await this.inflight;
     }
+    if (wait && this.inflight) await this.inflight;
     const rank = { alert: 0, action: 1, info: 2 };
     let extra: any[] = [];
     try { extra = this.extra(); } catch {}

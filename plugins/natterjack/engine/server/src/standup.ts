@@ -21,7 +21,7 @@ import { isSince, searchTime } from "./issues/activity.ts";
 import type { Meeting, RunMeta, StandupDraft, StandupItem, StandupResponse, StandupSource } from "../../shared/api.ts";
 import { askClaude } from "./claude.ts";
 import { terminalOnlyRun } from "./sessions.ts";
-import { RATE_LIMITED, isRateLimited } from "./inbox.ts";
+import { RATE_LIMITED, isRateLimited, searchesInTurn } from "./inbox.ts";
 
 const SOURCE_TTL_MS = 2 * 60 * 1000;
 /** How far back a window may start. */
@@ -30,8 +30,6 @@ export const MAX_WINDOW_DAYS = 31;
 const MAX_REVIEW_LOOKUPS = 15;
 /** Review lookups in flight at once (GitHub's secondary rate limit counts concurrent calls). */
 const REVIEW_LOOKUP_CONCURRENCY = 3;
-/** The pause before trying a rate-limited search once more. */
-const RATE_LIMIT_RETRY_MS = 5000;
 /** Meeting pages read at most (newest first) to reach `since`. */
 const MAX_MEETING_PAGES = 4;
 /** A PR whose checks have been failing this long, with nothing new on it, is a blocker. */
@@ -53,7 +51,7 @@ export interface StandupDeps {
   tracker: () => { tracker: IssueTracker; label: string } | null;
   /** workspace.json codeHost. */
   codeHost: () => { kind: string };
-  /** The Needs-you inbox (inbox.ts), whose code-host items "Today" shares; it keeps its own cache (force reads again). */
+  /** The Needs-you inbox (inbox.ts), whose code-host items "Today" shares; it keeps its own cache (force reads again), and waits for a refresh that is due rather than answering stale. */
   inbox: (force: boolean) => Promise<{ items: any[]; errors: string[] }>;
   gh: (args: string[]) => Promise<any>;
   runs: () => RunMeta[];
@@ -287,22 +285,8 @@ export class Standup {
     // One search at a time, after the inbox's: GitHub's secondary rate limit turns away bursts of
     // searches. A rate-limited one is tried once more after a pause; if it's still turned away, the
     // rest aren't sent (each one sent while limited keeps the limit on longer).
-    let limited = inboxErrors.some(isRateLimited);
-    const skipped: string[] = [];
-    const search = async (what: string, args: string[]): Promise<any[]> => {
-      if (limited) { skipped.push(what); return []; }
-      const run = () => this.deps.gh(["search", "prs", ...args, "--limit", "50", "--json", fields]);
-      try {
-        return await run().catch(async (e) => {
-          if (!isRateLimited(e.message)) throw e;
-          await this.deps.sleep(RATE_LIMIT_RETRY_MS);
-          return run();
-        });
-      } catch (e: any) {
-        if (isRateLimited(e.message)) { limited = true; skipped.push(what); } else errors.push(`${what}: ${e.message}`);
-        return [];
-      }
-    };
+    const turn = searchesInTurn((args) => this.deps.gh(["search", "prs", ...args, "--limit", "50", "--json", fields]), this.deps.sleep, inboxErrors.some(isRateLimited));
+    const search = async (what: string, args: string[]): Promise<any[]> => (await turn.search(what, args, errors)) || [];
     const opened = await search("PRs you opened", ["--author=@me", "--created", `>=${at}`]);
     const merged = await search("PRs you merged", ["--author=@me", "--merged-at", `>=${at}`]);
     const updated = await search("PRs you updated", ["--author=@me", "--state=open", "--updated", `>=${at}`]);
@@ -320,7 +304,7 @@ export class Standup {
     // Open and updated since, but not opened since: new commits or discussion.
     for (const pr of updated || []) if (!isSince(pr.createdAt, since)) note(pr, "updated", pr.updatedAt);
     // Reviewed-by matches a review at any time: check each PR's reviews for yours since `since`.
-    const others = viewer && !limited ? (reviewed || []).filter((pr: any) => !pr.author || pr.author.login !== viewer).slice(0, MAX_REVIEW_LOOKUPS) : [];
+    const others = viewer && !turn.state.limited ? (reviewed || []).filter((pr: any) => !pr.author || pr.author.login !== viewer).slice(0, MAX_REVIEW_LOOKUPS) : [];
     const checked: { pr: any; at: string | null }[] = [];
     for (let i = 0; i < others.length; i += REVIEW_LOOKUP_CONCURRENCY) {
       checked.push(...await Promise.all(others.slice(i, i + REVIEW_LOOKUP_CONCURRENCY).map((pr: any) =>
@@ -345,7 +329,7 @@ export class Standup {
     // One line for the rate limit, however many searches it turned away.
     const inboxLimited = inboxErrors.filter(isRateLimited).map((e) => e.slice(0, e.indexOf(":")));
     errors.push(...inboxErrors.filter((e) => !isRateLimited(e)));
-    const unread = [...inboxLimited, ...skipped];
+    const unread = [...inboxLimited, ...turn.state.skipped];
     if (unread.length) errors.push(`${RATE_LIMITED} (not read: ${unread.join(", ")})`);
     src.error = errors.length ? errors.join("; ") : null;
     return src;
