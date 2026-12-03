@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { Standup, cleanDraft, dayParam, draftPrompt, ownerIsViewer, prRefs, runsSource, sinceParam } from "../src/standup.ts";
 import { byPriority, isBlocked, minutesAgo } from "../src/issues/activity.ts";
+import { RATE_LIMITED, isRateLimited } from "../src/inbox.ts";
 import { LinearTracker, activityFilters } from "../src/issues/linear.ts";
 import { JiraTracker, activityJql } from "../src/issues/jira.ts";
 import { GitHubTracker } from "../src/issues/github.ts";
@@ -150,6 +151,51 @@ test("code host: PRs you opened, merged, updated or reviewed since, once each; T
 
   const other = await standup({ codeHost: () => ({ kind: "gitlab" }) }).get(SINCE);
   assert.match(other.sources[0].error!, /gitlab/);
+});
+
+test("code host: searches go one at a time; a rate-limited one is tried once more, then the rest aren't sent and one line says so", async () => {
+  const f = fakeGh();
+  let inFlight = 0, most = 0, merged = 0;
+  const slept: number[] = [];
+  const gh = async (args: string[]) => {
+    inFlight++; most = Math.max(most, inFlight);
+    try {
+      await new Promise((r) => setTimeout(r, 1));
+      if (args[0] === "search" && args.includes("--merged-at")) { merged++; throw new Error(RATE_LIMITED); }
+      return await f.gh(args);
+    } finally { inFlight--; }
+  };
+  const inbox = async () => ({ errors: ["my PRs: boom"], items: [] });
+  const r = await standup({ codeHost: () => ({ kind: "github" }), gh, inbox, sleep: async (ms: number) => { slept.push(ms); } } as any).get(SINCE);
+  const c = r.sources.find((s) => s.id === "code")!;
+  assert.equal(most, 1, "never more than one search at a time");
+  assert.equal(merged, 2, "tried once more");
+  assert.equal(slept.length, 1, "after a pause");
+  assert.ok(!f.calls.some((a) => a.includes("--reviewed-by=@me") || a.includes("--updated")), "later searches aren't sent");
+  assert.equal(c.error, `my PRs: boom; ${RATE_LIMITED} (not read: PRs you merged, PRs you updated, PRs you reviewed)`);
+  assert.deepEqual(c.done.map((i) => i.detail), ["acme/api#1 · opened"]);
+
+  // The inbox's searches were already limited: none of these are sent.
+  const sent: string[][] = [];
+  const r1 = await standup({ codeHost: () => ({ kind: "github" }), gh: async (a: string[]) => { sent.push(a); return f.gh(a); }, inbox: async () => ({ errors: ["review requests: " + RATE_LIMITED], items: [] }) } as any).get(SINCE);
+  assert.ok(!sent.some((a) => a[0] === "search"));
+  assert.equal(r1.sources.find((s) => s.id === "code")!.error, `${RATE_LIMITED} (not read: review requests, PRs you opened, PRs you merged, PRs you updated, PRs you reviewed)`);
+
+  // Not limited before: a limited search waits, is tried once more and goes through.
+  let tries = 0;
+  const flaky = async (args: string[]) => {
+    if (args[0] === "search" && args.includes("--merged-at") && tries++ === 0) throw new Error(RATE_LIMITED);
+    return f.gh(args);
+  };
+  const slept2: number[] = [];
+  const r2 = await standup({ codeHost: () => ({ kind: "github" }), gh: flaky, inbox: async () => ({ errors: [], items: [] }), sleep: async (ms: number) => { slept2.push(ms); } } as any).get(SINCE);
+  const c2 = r2.sources.find((s) => s.id === "code")!;
+  assert.equal(slept2.length, 1);
+  assert.equal(c2.error, null);
+  assert.ok(c2.done.some((i) => i.detail === "acme/api#1 · opened, merged"));
+  assert.ok(isRateLimited("HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes"));
+  assert.ok(isRateLimited("API rate limit exceeded for user ID 1."));
+  assert.ok(!isRateLimited("HTTP 404: Not Found"));
 });
 
 test("meetings: pages back to since; your open action items are next; not connected says so", async () => {

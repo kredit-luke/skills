@@ -1023,7 +1023,8 @@ const standup = new Standup({
   ledgerDir: LEDGER_DIR,
   tracker: () => { const c = trackers.config(); return c.configured && c.supported ? { tracker: trackers.get(), label: c.label } : null; },
   codeHost: () => workspaceConfig().codeHost,
-  inbox: (force) => inbox.get(force),
+  // Wait for a due refresh: its searches must be done (and their rate-limit errors known) before the Standup page sends its own.
+  inbox: (force) => inbox.get(force, true),
   gh: ghJson,
   runs: () => runs.list(),
   meetings: () => meetings.get(),
