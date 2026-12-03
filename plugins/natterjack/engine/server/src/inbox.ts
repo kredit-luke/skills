@@ -18,11 +18,22 @@ export function gh(args: string[]): Promise<any> {
   return ghText(args).then((out) => JSON.parse(out || "null"));
 }
 
-/** Runs gh and returns its output as text. */
+/** What a gh call says when GitHub's rate limit (hourly or secondary) turned it away. */
+export const RATE_LIMITED = "GitHub's rate limit turned this away; try again in a minute or two";
+
+/** GitHub's rate-limit answer, in whatever words gh passes on. */
+export function isRateLimited(message: string): boolean {
+  return message.includes(RATE_LIMITED) || /secondary rate limit|rate limit exceeded/i.test(message);
+}
+
+/** Runs gh and returns its output as text. A rate-limited call fails with RATE_LIMITED, not GitHub's paragraph. */
 export function ghText(args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile("gh", args, { timeout: 20000, windowsHide: true, maxBuffer }, (err, stdout, stderr) => {
-      if (err) return reject(new Error((stderr || err.message).trim().split("\n")[0]));
+      if (err) {
+        const msg = (stderr || err.message).trim().split("\n")[0];
+        return reject(new Error(isRateLimited(msg) ? RATE_LIMITED : msg));
+      }
       resolve(stdout);
     });
   });
@@ -77,10 +88,9 @@ class Inbox {
     const items = [];
     const errors = [];
 
-    const [mine, reviews] = await Promise.all([
-      gh(["search", "prs", "--author=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,isDraft"]).catch((e) => { errors.push(`my PRs: ${e.message}`); return []; }),
-      gh(["search", "prs", "--review-requested=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,author"]).catch((e) => { errors.push(`review requests: ${e.message}`); return []; }),
-    ]);
+    // One search at a time: GitHub's secondary rate limit turns away bursts of searches.
+    const mine = await gh(["search", "prs", "--author=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,isDraft"]).catch((e) => { errors.push(`my PRs: ${e.message}`); return []; });
+    const reviews = await gh(["search", "prs", "--review-requested=@me", "--state=open", "--limit", "30", "--json", "number,title,repository,url,updatedAt,author"]).catch((e) => { errors.push(`review requests: ${e.message}`); return []; });
 
     for (const pr of reviews || []) {
       items.push({
