@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, linkedSignal, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import type { Access, PeopleActionName, PeopleActionRequest, PeopleActionResponse, PeopleResponse, PeopleRole, PeopleRolesRequest, PeopleRoster, PersonRow, PersonState } from '../../../../../shared/api';
+import type { Access, PeopleActionName, PeopleActionRequest, PeopleActionResponse, PeopleResponse, PeopleRole, PeopleRolesRequest, PeopleRoster, PersonEngine, PersonRow, PersonState } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { LaunchService } from '../../core/launch.service';
 import { ToastService } from '../../core/toast.service';
@@ -148,6 +148,12 @@ interface RoleDraft { id: string | null; label: string; description: string; acc
                 <td>
                   <span [class]="'tag ' + tag(r.state)" [attr.title]="r.stateError">{{ label(r.state) }}</span>
                   @if (r.needsUpdate) { <span class="tag amber" title="The template, its profile or the image changed since it was applied">Needs update</span> }
+                  @if (r.engine; as e) {
+                    @if (failedUpdate(e)) { <span class="tag bad" [title]="engineTitle(e)">Couldn't update</span> }
+                    @else if (e.behind) { <span class="tag amber" [title]="engineTitle(e)">{{ e.version ? 'v' + e.version + ', old' : 'Old engine' }}</span> }
+                    @else if (e.version) { <span class="muted ver" [title]="engineTitle(e)">v{{ e.version }}</span> }
+                    @else { <span class="tag" [title]="engineTitle(e)">Version ?</span> }
+                  }
                 </td>
                 <td>
                   @if (!managed(r)) {
@@ -400,7 +406,7 @@ export class PeopleComponent implements OnInit {
   private matches(r: PersonRow, f: Filter): boolean {
     if (f === 'all') return true;
     if (f === 'not-set-up') return r.state === 'not-set-up';
-    if (f === 'attention') return r.needsUpdate || r.state === 'left' || r.state === 'missing' || r.state === 'unmanaged' || r.state === 'unknown';
+    if (f === 'attention') return r.needsUpdate || !!r.engine?.behind || r.state === 'left' || r.state === 'missing' || r.state === 'unmanaged' || r.state === 'unknown';
     return r.state !== 'not-set-up';
   }
   readonly counts = computed(() => {
@@ -437,6 +443,17 @@ export class PeopleComponent implements OnInit {
 
   label(s: PersonState) { return LABELS[s]; }
   tag(s: PersonState) { return TAG[s]; }
+  failedUpdate(e: PersonEngine) { return !!e.workspaceUpdate?.startsWith('failed'); }
+  /** A hosted engine comes from the workspace it pulls at start, so Stop and Start updates it once the pull works. */
+  engineTitle(e: PersonEngine): string {
+    if (this.failedUpdate(e)) {
+      const why = e.workspaceUpdate!.replace(/^failed:?\s*/, '');
+      return `Its last start couldn't update the workspace${why ? ` (${why})` : ''}, so it runs the engine it already had${e.version ? ` (v${e.version})` : ''}. Fix that, then Stop and Start it.`;
+    }
+    if (e.error) return e.error;
+    if (e.behind) return `Older than this machine's engine. It updates when it starts: Stop and Start it.`;
+    return `The engine it runs. It updates when it starts.`;
+  }
   rel(t: string) { return relTime(t); }
   profileName(id: string | null) { return this.view()?.profiles.find((p) => p.id === id)?.name || id; }
   // Also while anyone still has a role the workspace dropped, so it can be cleared ("They choose").
@@ -462,7 +479,7 @@ export class PeopleComponent implements OnInit {
   addByEmail(email: string): void {
     const e = email.trim().toLowerCase();
     if (!e) return;
-    const row = this.view()?.rows.find((r) => r.email === e) || { email: e, name: e, active: null, state: 'not-set-up' as const, stateError: null, slug: null, profile: null, needsUpdate: false, role: null, access: null, provisionedAt: null, provisionedBy: null };
+    const row = this.view()?.rows.find((r) => r.email === e) || { email: e, name: e, active: null, state: 'not-set-up' as const, stateError: null, slug: null, profile: null, needsUpdate: false, engine: null, role: null, access: null, provisionedAt: null, provisionedBy: null };
     this.ask(row, 'provision');
   }
 

@@ -99,6 +99,7 @@ import { Atlassian } from "./atlassian-auth.ts";
 import { hostedCallbackPath, sendCallbackPage } from "./oauth-signin.ts";
 import { HOSTED_HIDDEN_PAGES, NOT_HOSTED, checkHostedRequest, hostedConfig } from "./hosted.ts";
 import { ClaudeLogin } from "./claude-login.ts";
+import { writePodStatus } from "./people/pod-status.ts";
 import { GithubLogin, shouldSignOutAtStartup } from "./github-login.ts";
 import { saveClient as saveGoogleClient } from "./people/google-login.ts";
 import { Models } from "./models/index.ts";
@@ -1218,7 +1219,7 @@ function docsRunNote(keys: unknown, page: unknown): { keys: string[]; note: stri
 }
 const memory = new Memory(MAIN_WORKSPACE_PATH);
 const knowledge = new Knowledge(MAIN_WORKSPACE_PATH, LEDGER_DIR);
-const people = new People(MAIN_WORKSPACE_PATH);
+const people = new People(MAIN_WORKSPACE_PATH, { version: VERSION });
 const connections = new Connections(MAIN_WORKSPACE_PATH);
 const models = new Models({ root: MAIN_WORKSPACE_PATH, ledgerDir: LEDGER_DIR, hosted: !!HOSTED });
 models.onChange = () => live.refresh("models");
@@ -3292,8 +3293,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(DASHBOARD_PORT, HOSTED ? HOSTED.bind : "127.0.0.1", () => {
-  if (HOSTED) console.log(`Hosted dashboard listening on ${HOSTED.bind}:${DASHBOARD_PORT}, opened at ${HOSTED.publicOrigin}${HOSTED.owner ? ` by ${HOSTED.owner}` : ""}`);
-  else console.log(`Workspace dashboard running at http://localhost:${DASHBOARD_PORT}`);
+  if (HOSTED) {
+    console.log(`Hosted dashboard listening on ${HOSTED.bind}:${DASHBOARD_PORT}, opened at ${HOSTED.publicOrigin}${HOSTED.owner ? ` by ${HOSTED.owner}` : ""}`);
+    writePodStatus(VERSION);
+  } else console.log(`Workspace dashboard running at http://localhost:${DASHBOARD_PORT}`);
 });
 
 // workspace.json dashboard.legacyRedirects: old tools' ports that now answer with a

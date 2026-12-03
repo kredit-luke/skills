@@ -17,6 +17,7 @@ import fs from "node:fs";
 import type { HostingConfig, KubernetesPlatform } from "./config.ts";
 import type { Dashboard, Person, Platform, Rendered } from "./platform.ts";
 import { cliError, notInstalled, parseJson, parseJsonStream, runReading, type Runner } from "./cli.ts";
+import { POD_STATUS_FILE, parsePodStatus, type PodStatus } from "./pod-status.ts";
 
 export const SELECTOR = "app=natterjack-dashboard";
 const PERSON = "__natterjack_person__";
@@ -75,6 +76,23 @@ export class Kubernetes implements Platform {
       });
     }
     return byEmail;
+  }
+
+  /**
+   * The status file its engine wrote at start, read with kubectl exec (pods/exec in the
+   * namespace). The StatefulSet's one pod is <name>-0; the container is "dashboard".
+   */
+  async podStatus(d: Dashboard): Promise<PodStatus> {
+    const r = await runReading(this.run, "kubectl", this.args(["exec", `${d.name}-0`, "-c", "dashboard", "--", "cat", POD_STATUS_FILE]), { timeout: 20_000 });
+    if (notInstalled(r)) throw new Error("kubectl isn't installed.");
+    if (!r.ok) {
+      if (/No such file/i.test(r.stderr)) throw Object.assign(new Error("It started on an engine from before the version check, so it's older than this one. Stop and Start it to update."), { old: true });
+      if (/forbidden/i.test(r.stderr)) throw new Error("Can't look inside it: your kubectl can't exec into pods in this namespace (pods/exec).");
+      throw cliError("Reading its version", r);
+    }
+    const status = parsePodStatus(r.stdout);
+    if (!status) throw new Error(`${POD_STATUS_FILE} isn't what the engine writes.`);
+    return status;
   }
 
   /** The template as JSON objects, with placeholders (re-read when the file changes). */

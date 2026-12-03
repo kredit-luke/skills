@@ -52,6 +52,9 @@ if [ -n "${SNAPSHOT_CONFIG:-}" ]; then
       exit 1
     fi
     echo "Couldn't update the workspace from its snapshot; starting with what's there." >&2
+    workspace_update="failed: couldn't install the latest snapshot"
+  else
+    workspace_update="updated"
   fi
 else
   # Installed from a snapshot before the switch to WORKSPACE_REPO: make it a clone in place,
@@ -85,10 +88,24 @@ else
     fi
     echo "Cloning the workspace into $WORKSPACE_ROOT..."
     git -c credential.helper= clone --quiet "$WORKSPACE_REPO" "$WORKSPACE_ROOT"
+    workspace_update="updated"
+  elif pulled=$(git -c credential.helper= -C "$WORKSPACE_ROOT" pull --ff-only --quiet 2>&1); then
+    workspace_update="updated"
   else
-    git -c credential.helper= -C "$WORKSPACE_ROOT" pull --ff-only --quiet || echo "Couldn't update the workspace; starting with what's there." >&2
+    printf '%s\n' "$pulled" >&2
+    echo "Couldn't update the workspace; starting with what's there." >&2
+    # A short reason for the People page, never git's own text (it can carry the remote's URL).
+    case "$pulled" in
+      *"Authentication failed"*|*"Invalid username or token"*|*"could not read Username"*) workspace_update="failed: GIT_TOKEN was refused" ;;
+      *"Not possible to fast-forward"*|*"diverge"*) workspace_update="failed: the workspace has local commits" ;;
+      *"would be overwritten"*|*"uncommitted"*|*"unmerged"*) workspace_update="failed: the workspace has local changes" ;;
+      *"Could not resolve host"*|*"unable to access"*) workspace_update="failed: couldn't reach the workspace repo" ;;
+      *) workspace_update="failed" ;;
+    esac
   fi
 fi
+# The engine writes it to /tmp/natterjack-status.json with its version; the People page reads that.
+export NATTERJACK_WORKSPACE_UPDATE="${workspace_update:-}"
 
 if [ -n "${GIT_TOKEN:-}" ]; then
   # In the background, so the dashboard is up at once (the first start clones every repo, which
