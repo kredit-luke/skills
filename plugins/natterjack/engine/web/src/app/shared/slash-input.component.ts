@@ -15,7 +15,7 @@ import { IconComponent } from './icon.component';
  * out on `keys`, so a box keeps its own Enter-to-send and shortcuts.
  *
  * In Chrome a mic button dictates into the box (core/dictation.ts): words appear as you speak;
- * a second click, 10 s of silence, or the box being emptied (the message was sent) stops it.
+ * a second click, 10 s of silence, typing, or the box being emptied (the message was sent) stops it.
  */
 @Component({
   selector: 'dash-slash-input',
@@ -34,7 +34,7 @@ import { IconComponent } from './icon.component';
           (input)="onInput($event)" (keydown)="onKey($event)" (focus)="onFocus()" (blur)="onBlur()">
       }
       @if (showMic()) {
-        <button type="button" class="mic" [class.on]="listening()" [class.off]="support !== 'chrome'" (mousedown)="$event.preventDefault()" (click)="toggleMic()"
+        <button #micBtn type="button" class="mic" [class.on]="listening()" [class.off]="support !== 'chrome'" (mousedown)="$event.preventDefault()" (click)="toggleMic()"
           [attr.aria-pressed]="listening()" [attr.aria-label]="listening() ? 'Stop dictating' : 'Dictate'"
           [title]="support !== 'chrome' ? 'Dictation needs Chrome (it sends the audio to Google)' : listening() ? 'Stop dictating' : 'Dictate (Chrome sends the audio to Google)'">
           <dash-icon name="mic" />
@@ -60,8 +60,8 @@ import { IconComponent } from './icon.component';
       }
     </div>
     @if (notice()) {
-      <div class="modal dict-modal" (mousedown)="$event.target === $event.currentTarget && notice.set(false)">
-        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dict-notice-h" (keydown.escape)="$event.stopPropagation(); notice.set(false)">
+      <div class="modal dict-modal" (mousedown)="$event.target === $event.currentTarget && closeNotice()">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dict-notice-h" (keydown.escape)="$event.stopPropagation(); closeNotice()" (keydown.tab)="trapTab($any($event))" (keydown.shift.tab)="trapTab($any($event))">
           <h3 id="dict-notice-h">Before you dictate</h3>
           <div class="dict-body">
             <p>Dictation uses Chrome's speech recognition, which <b>sends your audio to Google</b> to turn it into text. Nothing is recorded or kept by this dashboard.</p>
@@ -70,8 +70,8 @@ import { IconComponent } from './icon.component';
           <div class="form-foot">
             <span></span>
             <span class="dict-acts">
-              <button type="button" class="btn ghost" (click)="notice.set(false)">Cancel</button>
-              <button type="button" class="btn primary" (click)="acceptNotice()">I understand, start dictating</button>
+              <button #noticeCancel type="button" class="btn ghost" (click)="closeNotice()">Cancel</button>
+              <button #noticeOk type="button" class="btn primary" (click)="acceptNotice()">I understand, start dictating</button>
             </span>
           </div>
         </div>
@@ -137,16 +137,37 @@ export class SlashInputComponent implements OnDestroy {
   private silence: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
-    // The box emptied while listening: the message went (or was cleared), so stop.
-    effect(() => { if (this.value() === '' && untracked(this.listening)) this.stopMic(); });
+    // The box emptied while listening (the message went, or was cleared): cancel, so a late result can't refill it.
+    effect(() => { if (this.value() === '' && untracked(this.listening)) this.cancelMic(); });
+    // The box went read-only or disabled (the Stop button is gone with the mic): cancel too.
+    effect(() => { if (!this.showMic() && untracked(this.listening)) this.cancelMic(); });
   }
 
-  ngOnDestroy(): void { this.rec?.abort(); this.clearSilence(); }
+  ngOnDestroy(): void { this.cancelMic(); }
+
+  private readonly micBtn = viewChild<ElementRef<HTMLButtonElement>>('micBtn');
+  private readonly noticeCancel = viewChild<ElementRef<HTMLButtonElement>>('noticeCancel');
+  private readonly noticeOk = viewChild<ElementRef<HTMLButtonElement>>('noticeOk');
+
+  /** Close the notice without dictating; focus goes back to the mic. */
+  closeNotice(): void {
+    this.notice.set(false);
+    setTimeout(() => this.micBtn()?.nativeElement.focus());
+  }
+
+  /** Tab and Shift+Tab stay on the notice's two buttons while it's open (it's modal). */
+  trapTab(e: KeyboardEvent): void {
+    const first = this.noticeCancel()?.nativeElement;
+    const last = this.noticeOk()?.nativeElement;
+    if (!first || !last) return;
+    e.preventDefault();
+    (document.activeElement === first ? last : first).focus();
+  }
 
   toggleMic(): void {
     if (this.listening()) { this.stopMic(); return; }
     if (this.support !== 'chrome') { this.micError.set('Dictation needs Chrome: it sends the audio to Google. Open the dashboard in Chrome to dictate.'); return; }
-    if (lsGet(DICTATION_NOTICE_KEY) !== '1') { this.notice.set(true); setTimeout(() => document.querySelector<HTMLButtonElement>('.dict-modal .btn.primary')?.focus()); return; }
+    if (lsGet(DICTATION_NOTICE_KEY) !== '1') { this.notice.set(true); setTimeout(() => this.noticeOk()?.nativeElement.focus()); return; }
     this.startMic();
   }
 
@@ -184,9 +205,19 @@ export class SlashInputComponent implements OnDestroy {
     this.focus();
   }
 
+  /** The mic clicked again, or silence: stop listening and let Chrome deliver what it heard last. */
   private stopMic(): void {
     this.clearSilence();
     this.rec?.stop();
+  }
+
+  /** Stop at once and drop anything still on its way (the text in the box no longer matches it). */
+  private cancelMic(): void {
+    this.clearSilence();
+    const rec = this.rec;
+    this.rec = null;
+    if (rec) { rec.onresult = null; rec.onerror = null; rec.onend = null; rec.abort(); }
+    this.listening.set(false);
   }
 
   private armSilence(): void {
@@ -233,8 +264,9 @@ export class SlashInputComponent implements OnDestroy {
 
   onInput(e: Event): void {
     this.value.set((e.target as HTMLInputElement).value);
-    // Typed over while dictating: what's said next goes after what's there now.
-    if (this.listening()) { this.base = this.value(); this.heard = ''; }
+    // Typing while dictating ends the dictation: Chrome would otherwise resend a phrase that's
+    // already in the box. Click the mic again to go on.
+    if (this.listening()) this.cancelMic();
     this.refresh();
   }
 
