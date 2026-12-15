@@ -27,6 +27,9 @@ describe('withDictation', () => {
     expect(withDictation('Hello', 'there')).toBe('Hello there');
     expect(withDictation('Hello ', ' there ')).toBe('Hello there');
   });
+  it('one space between phrases, however Chrome spaces them', () => {
+    expect(withDictation('', 'the dictation  ' + ' all the information')).toBe('The dictation all the information');
+  });
   it('capitalises after a full stop', () => {
     expect(withDictation('Done.', 'next one')).toBe('Done. Next one');
   });

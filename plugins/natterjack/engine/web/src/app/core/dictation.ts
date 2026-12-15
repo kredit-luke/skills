@@ -17,9 +17,12 @@ export function dictationSupport(win: unknown = typeof window === 'undefined' ? 
   return brands.some((b) => b.brand === 'Google Chrome') ? 'chrome' : 'not-chrome';
 }
 
-/** The box's text with what was said added at the end: one space between, a capital after a full stop. */
+/**
+ * The box's text with what was said added at the end: one space between, a capital after a full stop.
+ * Chrome starts each phrase after the first with a space, so runs of spaces in what was said become one.
+ */
 export function withDictation(base: string, said: string): string {
-  const t = said.trim();
+  const t = said.replace(/\s+/g, ' ').trim();
   if (!t) return base;
   if (!base.trim()) return t.charAt(0).toUpperCase() + t.slice(1);
   const sep = /\s$/.test(base) ? '' : ' ';
