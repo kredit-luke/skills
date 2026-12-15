@@ -3,7 +3,8 @@ import type { CommandInfo } from '../../../../shared/api';
 import { CommandsService } from '../core/commands.service';
 import { esc } from '../core/util';
 import { TrustedHtmlPipe } from '../core/trusted-html.pipe';
-import { DICTATION_SILENCE_MS, type Recognizer, dictationError, dictationSupport, newRecognizer, withDictation } from '../core/dictation';
+import { lsGet, lsSet } from '../core/util';
+import { DICTATION_NOTICE_KEY, DICTATION_SILENCE_MS, type Recognizer, dictationError, dictationSupport, newRecognizer, withDictation } from '../core/dictation';
 import { IconComponent } from './icon.component';
 
 /**
@@ -58,6 +59,24 @@ import { IconComponent } from './icon.component';
         </div>
       }
     </div>
+    @if (notice()) {
+      <div class="modal dict-modal" (mousedown)="$event.target === $event.currentTarget && notice.set(false)">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dict-notice-h" (keydown.escape)="$event.stopPropagation(); notice.set(false)">
+          <h3 id="dict-notice-h">Before you dictate</h3>
+          <div class="dict-body">
+            <p>Dictation uses Chrome's speech recognition, which <b>sends your audio to Google</b> to turn it into text. Nothing is recorded or kept by this dashboard.</p>
+            <p>Keep personal information out of what you say: customer names, account or card numbers, Social Security numbers, addresses, phone numbers, health or financial details. Type those instead.</p>
+          </div>
+          <div class="form-foot">
+            <span></span>
+            <span class="dict-acts">
+              <button type="button" class="btn ghost" (click)="notice.set(false)">Cancel</button>
+              <button type="button" class="btn primary" (click)="acceptNotice()">I understand, start dictating</button>
+            </span>
+          </div>
+        </div>
+      </div>
+    }
     @if (listening()) {
       <div class="ac-hint mic-hint">Listening… click the mic to stop (it stops by itself after 10 s of silence).</div>
     } @else if (micError()) {
@@ -79,6 +98,11 @@ import { IconComponent } from './icon.component';
     .mic dash-icon { width: 18px; height: 18px; }
     .mic-hint { font-size: 12px; color: var(--ink-soft); }
     .mic-hint.bad { color: #B91C1C; }
+    .dict-modal { z-index: 950; }
+    .dict-body { padding: 0 1.2rem .4rem; font-size: 14px; line-height: 1.5; color: var(--ink); }
+    .dict-body p { margin: 0 0 .7rem; }
+    .dict-acts { display: flex; gap: .4rem; }
+    .form-foot { padding: .6rem 1.2rem 1rem; }
     @keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, .45); } 50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); } }
   `],
 })
@@ -104,6 +128,8 @@ export class SlashInputComponent implements OnDestroy {
   readonly showMic = computed(() => this.dictation() && this.support !== 'none' && !this.readonly() && !this.disabled());
   readonly listening = signal(false);
   readonly micError = signal('');
+  /** The one-time notice that the audio goes to Google (until it's accepted in this browser). */
+  readonly notice = signal(false);
   private rec: Recognizer | null = null;
   /** The text before this stretch of dictation, and what's been heard for sure since. */
   private base = '';
@@ -120,6 +146,17 @@ export class SlashInputComponent implements OnDestroy {
   toggleMic(): void {
     if (this.listening()) { this.stopMic(); return; }
     if (this.support !== 'chrome') { this.micError.set('Dictation needs Chrome: it sends the audio to Google. Open the dashboard in Chrome to dictate.'); return; }
+    if (lsGet(DICTATION_NOTICE_KEY) !== '1') { this.notice.set(true); setTimeout(() => document.querySelector<HTMLButtonElement>('.dict-modal .btn.primary')?.focus()); return; }
+    this.startMic();
+  }
+
+  acceptNotice(): void {
+    lsSet(DICTATION_NOTICE_KEY, '1');
+    this.notice.set(false);
+    this.startMic();
+  }
+
+  private startMic(): void {
     const rec = newRecognizer();
     if (!rec) return;
     rec.continuous = true;

@@ -40,6 +40,9 @@ export function dictationError(code: string): string | null {
   }
 }
 
+/** Set once the person has read the notice that Chrome sends the audio to Google (this browser only). */
+export const DICTATION_NOTICE_KEY = 'dash.dictation.noticeSeen';
+
 /** Stop after this long with nothing heard. */
 export const DICTATION_SILENCE_MS = 10_000;
 
