@@ -7,7 +7,9 @@ import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
 import { ToastService } from '../../core/toast.service';
 import { relTime } from '../../core/util';
+import { agentLabel } from '../../core/agents';
 import { BotAvatarComponent } from '../../shared/bot-avatar.component';
+import { botReadOnly, llmSummary } from '../bots/bots.util';
 import { PageHeaderComponent } from '../../shared/page-header.component';
 import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, watchKindLabel, watchWhat, watching } from './loops.util';
 
@@ -27,10 +29,11 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
     <dash-page-header eyebrow="AI" title="Loops"
       sub="What wakes Claude by itself: routines start a run on a schedule, and run loops resume a run when what it watches changes or its interval comes round." />
 
+    <div class="loops-layout">
+    <div class="loops-main">
     <div class="panel">
       <div class="panel-h">
         <h2>{{ botFilter() ? (botFilter()!.name + "'s schedules") : 'Routines' }}</h2>
-        @if (botFilter()) { <a class="btn sm ghost" routerLink="/loops" (click)="botId.set('')">Show all routines</a> }
         @if (!draft()) { <button class="btn sm primary" (click)="openNew()">{{ botFilter() ? 'New schedule' : 'New routine' }}</button> }
       </div>
       @if (draft(); as d) {
@@ -144,7 +147,7 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
             <span class="form-err">{{ formError() }}</span>
             <span class="acts">
               <button type="button" class="btn sm ghost" (click)="cancel()">Cancel</button>
-              <button type="submit" class="btn sm primary" [disabled]="saving()">{{ d.id ? 'Save' : 'Create routine' }}</button>
+              <button type="submit" class="btn sm primary" [disabled]="saving()">{{ d.id ? 'Save' : d.bot ? 'Create schedule' : 'Create routine' }}</button>
             </span>
           </div>
         </form>
@@ -235,6 +238,41 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
         }
       </div>
     </div>
+    </div>
+    @if (bots().length) {
+      <aside class="loops-side">
+        @if (draftBot(); as b) {
+          <div class="panel runs-as" [style.border-left-color]="b.color">
+            <div class="panel-h"><h2>Runs as</h2></div>
+            <div class="ra-body">
+              <dash-bot-avatar [bot]="b" [size]="44" />
+              <div class="ra-main">
+                <div class="ra-name">{{ b.name }}</div>
+                @if (b.description) { <div class="h">{{ b.description }}</div> }
+                <div class="h">{{ botLlm(b) }}</div>
+                <div class="h">Each run gets the bot's instructions and memory; the prompt here is what it does this time.</div>
+                <a class="h" routerLink="/bots" [queryParams]="{ edit: b.id }">Edit the bot</a>
+              </div>
+            </div>
+          </div>
+        }
+        <div class="panel">
+          <div class="panel-h"><h2>Bots</h2></div>
+          <div class="bot-list" role="list">
+            <button type="button" class="bot-item" role="listitem" [class.on]="!botId()" (click)="showBot('')">
+              <span class="all-ic">∗</span><span class="bn">All routines</span><span class="bc">{{ (data.routines() || []).length }}</span>
+            </button>
+            @for (b of bots(); track b.id) {
+              <button type="button" class="bot-item" role="listitem" [class.on]="b.id === botId()" [style.--bot]="b.color" (click)="showBot(b.id)"
+                [title]="'Show the schedules of ' + b.name">
+                <dash-bot-avatar [bot]="b" [size]="24" /><span class="bn">{{ b.name }}</span><span class="bc">{{ schedulesOf(b.id) }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      </aside>
+    }
+    </div>
   `,
 })
 export class LoopsComponent implements OnInit {
@@ -260,6 +298,8 @@ export class LoopsComponent implements OnInit {
   readonly botId = signal('');
   readonly bots = computed<BotView[]>(() => this.data.bots() || []);
   readonly botFilter = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
+  /** The bot the open form's schedule runs as (follows its Bot dropdown). */
+  readonly draftBot = computed(() => { const id = this.draft()?.bot; return id ? this.bots().find((b) => b.id === id) || null : null; });
   readonly routines = computed(() => {
     const all = this.data.routines() || [];
     const id = this.botId();
@@ -300,6 +340,13 @@ export class LoopsComponent implements OnInit {
   lastOf(r: RoutineView) { return lastSummary(r); }
   kind(r: RunMeta): string { return watchKindLabel(r.watch!); }
   what(r: RunMeta): string { return watchWhat(r.watch!); }
+  schedulesOf(id: string): number { return (this.data.routines() || []).filter((r) => r.bot === id).length; }
+  botLlm(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
+  /** Show one bot's schedules (or all): kept in the URL as ?bot=. */
+  showBot(id: string): void {
+    this.botId.set(id);
+    void this.router.navigate([], { queryParams: { bot: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
+  }
   botOf(r: RoutineView): BotView | null { return r.bot ? this.bots().find((b) => b.id === r.bot) || null : null; }
   touch(): void { this.version.update((n) => n + 1); this.draft.set({ ...this.draft()! }); }
 

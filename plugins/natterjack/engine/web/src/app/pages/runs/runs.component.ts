@@ -90,34 +90,61 @@ const parse = (s: string | null | undefined) => {
             <div class="panel-h"><h2>History</h2><span class="shown">{{ list().length }} of {{ data.activityRuns().length }}</span></div>
           }
           @if (!folded) {
-          <div class="chips" role="group" aria-label="Filter runs by status">
-            <button type="button" class="chip preset" [class.on]="isFocus()" (click)="setFilter(isFocus() ? [] : focus)" title="Only what's being worked on now: flagged, running, waiting for an answer, or watching a PR or a check">Focus</button>
-            <button type="button" class="chip" [class.on]="!selected().size" (click)="setFilter([])">All</button>
-            <span class="sep"></span>
-            @for (c of chips(); track c.key) {
-              <button type="button" class="chip" [class.on]="selected().has(c.key)" [attr.aria-pressed]="selected().has(c.key)" (click)="toggle(c.key)">
-                {{ c.label }} <span class="n" [class.hot]="c.hot">{{ c.count }}</span>
-              </button>
+          <div class="hist-filters">
+            <div class="hf-row">
+              <input type="search" class="run-search" placeholder="Search titles…" aria-label="Search runs by title or ticket"
+                [value]="q()" (input)="setQuery($any($event.target).value)" (keydown.escape)="setQuery('')" />
+              <button type="button" class="chip" [class.on]="moreOpen()" [attr.aria-expanded]="moreOpen()" (click)="moreOpen.set(!moreOpen())"
+                title="Who started it, which bot, autonomous only">Filters @if (activeFilters().length) { <span class="n hot">{{ activeFilters().length }}</span> }</button>
+            </div>
+            @if (moreOpen()) {
+              <div class="hf-more">
+                <label>Started by
+                  <select id="routine-filter" [value]="routine()" (change)="setRoutine($any($event.target).value)">
+                    <option value="" [selected]="!routine()">Anyone</option>
+                    <option [value]="manual" [selected]="routine() === manual">You (not a routine)</option>
+                    @if (routineOptions().length) {
+                      <optgroup label="Routines">
+                        @for (o of routineOptions(); track o.id) { <option [value]="o.id" [selected]="o.id === routine()">{{ o.label }}</option> }
+                      </optgroup>
+                    }
+                  </select>
+                </label>
+                @if (botOptions().length) {
+                  <label>Bot
+                    <select (change)="setBot($any($event.target).value)">
+                      <option value="" [selected]="!bot()">Any</option>
+                      @for (b of botOptions(); track b.id) { <option [value]="b.id" [selected]="b.id === bot()">{{ b.name }}</option> }
+                    </select>
+                  </label>
+                }
+                <label class="chk" title="Only runs that decide on their own, without asking (implement --auto, the Factory in autonomous mode)">
+                  <input type="checkbox" [checked]="autonomous()" (change)="setAutonomous($any($event.target).checked)"> Autonomous only
+                </label>
+              </div>
             }
-          </div>
-          <div class="list-filters">
-            <input type="search" class="run-search" placeholder="Search titles…" aria-label="Search runs by title or ticket"
-              [value]="q()" (input)="setQuery($any($event.target).value)" (keydown.escape)="setQuery('')" />
-            <button type="button" class="chip" [class.on]="autonomous()" [attr.aria-pressed]="autonomous()" (click)="setAutonomous(!autonomous())"
-              title="Only runs that decide on their own, without asking (implement --auto, the Factory in autonomous mode)">Autonomous only</button>
-            <label for="routine-filter">Started by</label>
-            <select id="routine-filter" [value]="routine()" (change)="setRoutine($any($event.target).value)">
-              <option value="" [selected]="!routine()">All runs</option>
-              <option [value]="manual" [selected]="routine() === manual">You (not a routine)</option>
-              @if (routineOptions().length) {
-                <optgroup label="Routines">
-                  @for (o of routineOptions(); track o.id) { <option [value]="o.id" [selected]="o.id === routine()">{{ o.label }}</option> }
-                </optgroup>
+            @if (activeFilters().length) {
+              <div class="hf-active">
+                @for (f of activeFilters(); track f.key) {
+                  <button type="button" class="chip on" (click)="clearFilter(f.key)" [title]="'Remove this filter'">
+                    @if (f.color) { <span class="dot" [style.background]="f.color"></span> }{{ f.label }} ×
+                  </button>
+                }
+              </div>
+            }
+            <div class="chips" role="group" aria-label="Filter runs by status">
+              <button type="button" class="chip preset" [class.on]="isFocus()" (click)="setFilter(isFocus() ? [] : focus)" title="Only what's being worked on now: flagged, running, waiting for an answer, or watching a PR or a check">Focus</button>
+              <button type="button" class="chip" [class.on]="!selected().size" (click)="setFilter([])">All</button>
+              <span class="sep"></span>
+              <!-- Only statuses that have runs (or are picked): empty ones are noise. -->
+              @for (c of chips(); track c.key) {
+                @if (c.count || selected().has(c.key)) {
+                  <button type="button" class="chip" [class.on]="selected().has(c.key)" [attr.aria-pressed]="selected().has(c.key)" (click)="toggle(c.key)">
+                    {{ c.label }} <span class="n" [class.hot]="c.hot">{{ c.count }}</span>
+                  </button>
+                }
               }
-            </select>
-            @if (botFilter(); as b) {
-              <button type="button" class="chip on" (click)="clearBot()" [title]="'Only the runs of ' + b.name + ': click to show all'">{{ b.name }} ×</button>
-            }
+            </div>
           </div>
           <div class="panel-b runs-list">
             @for (r of list(); track r.id) { <dash-run-row [run]="r" [selected]="r.id === selectedId()" [keepQuery]="true" /> }
@@ -220,7 +247,25 @@ export class RunsComponent {
   readonly routine = computed(() => this.query().get('routine') ?? lsGet(ROUTINE_KEY, ''));
   /** ?bot=<id> (a bot card's History): only that bot's runs, its messages and its schedules. */
   readonly bot = computed(() => this.query().get('bot') || '');
-  readonly botFilter = computed(() => { const id = this.bot(); return id ? (this.data.bots() || []).find((b) => b.id === id) || { name: id } : null; });
+  readonly botOptions = computed(() => {
+    const list = (this.data.bots() || []).map((b) => ({ id: b.id, name: b.name, color: b.color }));
+    // The filter in the URL always has an option, even for a deleted bot.
+    const id = this.bot();
+    if (id && !list.some((b) => b.id === id)) list.push({ id, name: id, color: '' });
+    return list;
+  });
+  /** The Filters panel (Started by, Bot, Autonomous) is open. */
+  readonly moreOpen = signal(false);
+  /** What Filters narrows to now, each a removable chip under the search. */
+  readonly activeFilters = computed(() => {
+    const out: { key: 'routine' | 'bot' | 'autonomous'; label: string; color?: string }[] = [];
+    const r = this.routine();
+    if (r) out.push({ key: 'routine', label: r === MANUAL_RUNS ? 'Started by you' : 'Routine: ' + (this.routineOptions().find((o) => o.id === r)?.label || r) });
+    const b = this.botOptions().find((o) => o.id === this.bot());
+    if (b) out.push({ key: 'bot', label: b.name, color: b.color });
+    if (this.autonomous()) out.push({ key: 'autonomous', label: 'Autonomous' });
+    return out;
+  });
   /** The title search (?q=). Set straight away on typing; the URL follows. */
   readonly q = signal(this.route.snapshot.queryParamMap.get('q') || '');
   /** The routines to pick from: every one defined, plus any that only exist in the history. */
@@ -353,8 +398,14 @@ export class RunsComponent {
     this.router.navigate([], { relativeTo: this.route, queryParams: { routine: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
-  clearBot(): void {
-    this.router.navigate([], { relativeTo: this.route, queryParams: { bot: null }, queryParamsHandling: 'merge', replaceUrl: true });
+  setBot(id: string): void {
+    this.router.navigate([], { relativeTo: this.route, queryParams: { bot: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
+  }
+
+  clearFilter(key: 'routine' | 'bot' | 'autonomous'): void {
+    if (key === 'routine') this.setRoutine('');
+    else if (key === 'bot') this.setBot('');
+    else this.setAutonomous(false);
   }
 
   setQuery(q: string): void {
