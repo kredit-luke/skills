@@ -1,0 +1,223 @@
+/**
+ * Bots: named agents anyone can create (shared/api.ts Bot). A bot is a folder:
+ *   bot.json         name, description, color, icon, agent, model, effort, workspace, permissions
+ *   instructions.md  what it does: added to the system prompt of every turn it runs
+ * Yours are in .claude/ledger/bots/<id>/; the team's in .claude/dashboard/bots/<id>/, added
+ * and changed through a PR (read-only here). A bot's memory (memory.md) is always yours, in
+ * .claude/ledger/bots/<id>/, team bot or not: each run reads it first and updates it last,
+ * which is what carries a bot from one run to the next. A bot isn't a process: its runs
+ * start from its channel, Run now, or its schedules (routines with `bot` set).
+ * Folders are re-read on every call, so a pulled team bot shows without a restart.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import type { Bot, BotInput, BotView, RunMeta } from "../../shared/api.ts";
+import { writeAtomic } from "./atomic-write.ts";
+import { BOT_EXTRA_EFFORTS, EFFORTS, MODEL_RE, PERMISSION_MODES, ROUTED_MODEL_RE } from "./routines.ts";
+
+export const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const NAME_MAX = 40;
+const DESCRIPTION_MAX = 200;
+const INSTRUCTIONS_MAX = 20000;
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const ICON_RE = /^[a-z][a-z0-9-]{0,30}$/;
+const AGENTS = ["claude", "copilot", "codex"];
+/** Efforts Copilot and Codex take besides Claude's (main.ts AGENT_EFFORTS). */
+const OTHER_AGENT_EFFORTS = [...EFFORTS, ...BOT_EXTRA_EFFORTS];
+/** A new bot's color when none is given. */
+export const DEFAULT_BOT_COLOR = "#6366f1";
+
+/** A name as a bot id: "Jira Watcher" → "jira-watcher". */
+export function botId(name: string): string {
+  return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "bot";
+}
+
+/**
+ * A bot as it's stored, checked and tidied: unknown keys dropped, empty ones left out.
+ * Throws an Error that says what's wrong.
+ */
+export function checkBot(input: any): Bot {
+  if (!input || typeof input !== "object") throw new Error("A bot must be an object.");
+  const str = (v: unknown) => (v == null ? "" : String(v).trim());
+  const id = str(input.id);
+  if (!BOT_ID_RE.test(id)) throw new Error("A bot's id is lowercase letters, digits and dashes.");
+  const name = str(input.name);
+  if (!name) throw new Error("Give the bot a name.");
+  if (name.length > NAME_MAX) throw new Error(`The name is longer than ${NAME_MAX} characters.`);
+  const color = str(input.color) || DEFAULT_BOT_COLOR;
+  if (!COLOR_RE.test(color)) throw new Error(`"${color}" isn't a color (use #rrggbb).`);
+  const instructions = input.instructions == null ? "" : String(input.instructions).replace(/\r\n/g, "\n").trim();
+  if (!instructions) throw new Error("Say what the bot does: its instructions are empty.");
+  if (instructions.length > INSTRUCTIONS_MAX) throw new Error(`The instructions are longer than ${INSTRUCTIONS_MAX} characters.`);
+  const out: Bot = { id, name, color: color.toLowerCase(), instructions };
+
+  const description = str(input.description);
+  if (description.length > DESCRIPTION_MAX) throw new Error(`The description is longer than ${DESCRIPTION_MAX} characters.`);
+  if (description) out.description = description;
+  const icon = str(input.icon);
+  if (icon) {
+    if (!ICON_RE.test(icon)) throw new Error(`Unknown icon ${icon}.`);
+    out.icon = icon;
+  }
+  const agent = str(input.agent);
+  if (agent) {
+    if (!AGENTS.includes(agent)) throw new Error(`Unknown agent ${agent} (claude, copilot or codex).`);
+    out.agent = agent as Bot["agent"];
+  }
+  const model = str(input.model);
+  if (model) {
+    if (!MODEL_RE.test(model) && !ROUTED_MODEL_RE.test(model)) throw new Error(`Invalid model ${model}.`);
+    if (ROUTED_MODEL_RE.test(model) && out.agent && out.agent !== "claude") throw new Error("Local and team models run on Claude Code: pick claude as the agent.");
+    out.model = model;
+  }
+  const effort = str(input.effort);
+  if (effort) {
+    if (!(out.agent && out.agent !== "claude" ? OTHER_AGENT_EFFORTS : EFFORTS).includes(effort)) throw new Error(`Unknown effort ${effort}.`);
+    out.effort = effort as Bot["effort"];
+  }
+  const workspace = str(input.workspace);
+  if (workspace) {
+    if (!/^[\w.-]{1,80}$/.test(workspace)) throw new Error(`Unknown workspace ${workspace}.`);
+    out.workspace = workspace;
+  }
+  const mode = str(input.permissionMode);
+  if (mode) {
+    if (!PERMISSION_MODES.includes(mode)) throw new Error(`Unsupported permission mode ${mode}.`);
+    out.permissionMode = mode as Bot["permissionMode"];
+  }
+  if (input.planMode === true) out.planMode = true;
+  return out;
+}
+
+/** A bot in effect: where it's from, and why it can't run (if so). */
+export interface ResolvedBot { bot: Bot; source: "team" | "personal"; problem: string | null }
+
+export class Bots {
+  /** .claude/dashboard/bots: the team's (read-only here). */
+  teamDir: string;
+  /** .claude/ledger/bots: yours, and every bot's memory. */
+  personalDir: string;
+
+  constructor(opts: { teamDir: string; personalDir: string }) {
+    this.teamDir = opts.teamDir;
+    this.personalDir = opts.personalDir;
+  }
+
+  /** Every bot folder (one with a bot.json) in `dir`, by id. */
+  private _read(dir: string, source: "team" | "personal"): ResolvedBot[] {
+    let names: string[] = [];
+    try { names = fs.readdirSync(dir).filter((n) => BOT_ID_RE.test(n)).sort(); } catch { return []; }
+    const out: ResolvedBot[] = [];
+    for (const id of names) {
+      const file = path.join(dir, id, "bot.json");
+      if (!fs.existsSync(file)) continue; // a team bot's memory folder in the ledger, or a stray folder
+      let raw: any = {};
+      let problem: string | null = null;
+      try { raw = JSON.parse(fs.readFileSync(file, "utf-8").replace(/^﻿/, "")); } catch (e) { problem = `bot.json isn't valid JSON: ${(e as Error).message}`; }
+      let instructions = "";
+      try { instructions = fs.readFileSync(path.join(dir, id, "instructions.md"), "utf-8"); } catch { /* checked below */ }
+      let bot: Bot;
+      try {
+        if (problem) throw new Error(problem);
+        bot = checkBot({ ...raw, id, instructions });
+      } catch (e) {
+        problem = (e as Error).message;
+        bot = { id, name: String(raw?.name || id).slice(0, NAME_MAX), color: COLOR_RE.test(String(raw?.color)) ? String(raw.color) : DEFAULT_BOT_COLOR, instructions };
+      }
+      out.push({ bot, source, problem });
+    }
+    return out;
+  }
+
+  /** Team bots first; one of yours with a team bot's id is left out (the team's wins). */
+  list(): ResolvedBot[] {
+    const team = this._read(this.teamDir, "team");
+    const ids = new Set(team.map((b) => b.bot.id));
+    return [...team, ...this._read(this.personalDir, "personal").filter((b) => !ids.has(b.bot.id))];
+  }
+
+  get(id: string): ResolvedBot | null {
+    if (!BOT_ID_RE.test(String(id || ""))) return null;
+    return this.list().find((b) => b.bot.id === id) || null;
+  }
+
+  isTeam(id: string): boolean {
+    return BOT_ID_RE.test(String(id || "")) && fs.existsSync(path.join(this.teamDir, id, "bot.json"));
+  }
+
+  /** The bot's memory file (always in the ledger, which may not have it yet). */
+  memoryFile(id: string): string {
+    return path.join(this.personalDir, id, "memory.md");
+  }
+
+  memoryBytes(id: string): number {
+    try { return fs.statSync(this.memoryFile(id)).size; } catch { return 0; }
+  }
+
+  /** The Bots page's list (and the Runs page's channels). */
+  view(): BotView[] {
+    return this.list().map(({ bot, source, problem }) => ({ ...bot, source, problem, memoryBytes: this.memoryBytes(bot.id) }));
+  }
+
+  /** Create (no id) or replace one of yours. Returns it as saved. */
+  save(input: BotInput): Bot {
+    let id = String(input.id || "").trim();
+    if (id) {
+      if (this.isTeam(id)) throw new Error("Team bots are changed through a pull request (.claude/dashboard/bots).");
+      if (!fs.existsSync(path.join(this.personalDir, id, "bot.json"))) throw new Error(`No bot ${id} of yours to change.`);
+    } else {
+      const base = botId(input.name);
+      id = base;
+      for (let n = 2; this.isTeam(id) || fs.existsSync(path.join(this.personalDir, id, "bot.json")); n++) id = `${base.slice(0, 36)}-${n}`;
+    }
+    const bot = checkBot({ ...input, id });
+    const dir = path.join(this.personalDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const { id: _id, instructions, ...settings } = bot;
+    writeAtomic(path.join(dir, "instructions.md"), instructions + "\n");
+    writeAtomic(path.join(dir, "bot.json"), JSON.stringify(settings, null, 2) + "\n");
+    return bot;
+  }
+
+  /** Delete one of yours, memory and all. */
+  remove(id: string) {
+    if (this.isTeam(id)) throw new Error("Team bots are removed through a pull request (.claude/dashboard/bots).");
+    const dir = path.join(this.personalDir, id);
+    if (!BOT_ID_RE.test(String(id || "")) || !fs.existsSync(path.join(dir, "bot.json"))) throw new Error(`No bot ${id}.`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  /** Forget what the bot remembers (its next run starts from its instructions alone). */
+  clearMemory(id: string) {
+    if (!this.get(id)) throw new Error(`No bot ${id}.`);
+    fs.rmSync(this.memoryFile(id), { force: true });
+  }
+}
+
+/**
+ * Whether the routine a run's latest turn proposed is created straight away (the run page offers
+ * Undo): a bot's run, from a turn a person started, proposed in that turn, and valid. A turn a
+ * routine, a watch or the dashboard started only proposes it (Create on the run page), so a bot
+ * can't keep adding schedules of its own unseen.
+ */
+export function autoCreatesRoutine(meta: Pick<RunMeta, "botId" | "routineProposal" | "turnAutomatic" | "autonomous" | "turnStartedAt">): boolean {
+  const p = meta.routineProposal;
+  if (!meta.botId || !p || p.error || p.routineId || meta.turnAutomatic || meta.autonomous) return false;
+  return !meta.turnStartedAt || Date.parse(p.proposedAt) >= Date.parse(meta.turnStartedAt);
+}
+
+/**
+ * What a bot run's system prompt gets on every turn (RunMeta.extraPrompt): who it is, its
+ * instructions, and its memory file. The run reads and updates that file itself, so a later
+ * turn always sees the latest. `memoryFile` is in a folder the run may write (--add-dir).
+ */
+export function botPrompt(bot: Bot, memoryFile: string): string {
+  const memory = memoryFile.replace(/\\/g, "/");
+  return [
+    `You are running as the dashboard bot "${bot.name}"${bot.description ? ` (${bot.description})` : ""}. Its instructions follow; within the dashboard's rules above, they decide how you work.`,
+    `<bot-instructions>\n${bot.instructions}\n</bot-instructions>`,
+    `Your memory as this bot is the file ${memory}. Read it at the start of each turn if it exists (the first run has none). Before you end a turn, update it with what a later run of yours needs: what you've already handled (ticket keys, PR numbers, dates), decisions, and open items. Keep it under about 150 lines: rewrite and prune it rather than only appending. Never put secrets or credentials in it.`,
+    `When the person asks you to do something on a schedule, end your turn with a <<ROUTINE>> block as the dashboard's rules describe: it becomes one of your schedules, and each time it fires a new run of yours starts with these instructions and your memory. Write its prompt as the task for that run. You can have several schedules; propose one per turn.`,
+  ].join("\n\n");
+}

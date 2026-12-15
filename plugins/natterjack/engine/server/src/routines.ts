@@ -28,16 +28,18 @@ const MAX_CATCH_UP = 1440;
 const PROMPT_MAX = 8000;
 const LABEL_MAX = 80;
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const MODEL_RE = /^[a-z][a-z0-9.\-/]{1,80}(\[[a-z0-9]+\])?$/i;
+export const MODEL_RE = /^[a-z][a-z0-9.\-/]{1,80}(\[[a-z0-9]+\])?$/i;
 /** A local or team model (models/routes.ts: local/<tag>, team/<endpoint>/<model>); launch checks it's available. */
-const ROUTED_MODEL_RE = /^(local|team)\/\S{1,160}$/;
+export const ROUTED_MODEL_RE = /^(local|team)\/\S{1,160}$/;
 /** The scheduler ticks every 30 s: a slot stays reachable at least this long, even with no catch-up. */
 const TICK_WINDOW_MS = 60 * 1000;
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const PERMISSION_MODES = ["auto", "acceptEdits", "dontAsk", "plan"];
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export const PERMISSION_MODES = ["auto", "acceptEdits", "dontAsk", "plan"];
+/** Efforts Copilot and Codex take besides Claude's (main.ts AGENT_EFFORTS). */
+export const BOT_EXTRA_EFFORTS = ["ultra", "none"];
 
 /** The keys checkRoutine keeps (routines.test.ts checks it); anything else in a deck.json routine is left alone when it's edited. */
-export const ROUTINE_KEYS = new Set(["id", "enabled", "label", "preset", "args", "prompt", "at", "every", "between", "days", "mode", "workspace", "model", "effort", "permissionMode", "catchUpMinutes"]);
+export const ROUTINE_KEYS = new Set(["id", "enabled", "label", "preset", "args", "prompt", "at", "every", "between", "days", "mode", "workspace", "model", "effort", "permissionMode", "catchUpMinutes", "bot"]);
 
 /** A routine's id as the page and the routes use it (deck.json may hold a number). */
 const idOf = (r: any): string => String(r?.id ?? "");
@@ -128,7 +130,8 @@ export function checkRoutine(input: any, opts: { presets?: string[]; defaultEnab
   }
   const effort = str(input.effort);
   if (effort) {
-    if (!EFFORTS.includes(effort)) throw new Error(`Unknown effort ${effort}.`);
+    // A bot's schedule may run Copilot or Codex, which take more efforts: the launch checks them against its agent.
+    if (!(str(input.bot) ? [...EFFORTS, ...BOT_EXTRA_EFFORTS] : EFFORTS).includes(effort)) throw new Error(`Unknown effort ${effort}.`);
     out.effort = effort as Routine["effort"];
   }
   const mode = str(input.permissionMode);
@@ -140,6 +143,12 @@ export function checkRoutine(input: any, opts: { presets?: string[]; defaultEnab
     const n = Number(input.catchUpMinutes);
     if (!Number.isInteger(n) || n < 0 || n > MAX_CATCH_UP) throw new Error(`Catch-up is 0 to ${MAX_CATCH_UP} minutes.`);
     out.catchUpMinutes = n;
+  }
+  const bot = str(input.bot);
+  if (bot) {
+    // bots.ts BOT_ID_RE (not imported: bots.ts imports this file).
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(bot)) throw new Error(`Unknown bot ${bot}.`);
+    out.bot = bot;
   }
   return out;
 }
@@ -225,6 +234,8 @@ export class Routines {
   team: () => { routines: any[]; presets: { id: string }[] };
   /** Replace one team routine's entry in deck.json; without it, team routines can't be edited here. */
   saveTeam: ((id: string, entry: Record<string, unknown>) => void) | null;
+  /** Whether a bot exists (bots.ts): a routine of a bot that's gone shows that instead of running. */
+  botExists: ((id: string) => boolean) | null = null;
 
   constructor(file: string, team: Routines["team"], saveTeam: Routines["saveTeam"] = null) {
     this.file = file;
@@ -262,6 +273,7 @@ export class Routines {
         routine = { ...(raw && typeof raw === "object" ? raw : {}), id, enabled: false };
         problem = (e as Error).message;
       }
+      if (!problem && routine.bot && this.botExists && !this.botExists(routine.bot)) problem = `The bot ${routine.bot} doesn't exist any more.`;
       const override = source === "team" ? mine.team[id] : undefined;
       const overridden = !!override && typeof override.enabled === "boolean" && override.enabled !== routine.enabled;
       if (overridden) routine = { ...routine, enabled: override!.enabled };

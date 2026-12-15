@@ -135,6 +135,10 @@ export interface StartSpec {
   agent?: string;
   /** Nobody answers its questions (RunMeta.autonomous). */
   autonomous?: boolean;
+  /** Run as this bot (checked by the caller; its prompt and memory folder come in extraPrompt/addDirs). */
+  botId?: string;
+  /** Not started by a person (a routine): RunMeta.turnAutomatic for the first turn. */
+  automatic?: boolean;
 }
 
 /**
@@ -153,6 +157,8 @@ export interface ReplyOptions {
   model?: string;
   effort?: Effort | null;
   attachments?: string[];
+  /** Not sent by a person (a watch's wake-up, a routine's next turn): RunMeta.turnAutomatic. */
+  automatic?: boolean;
 }
 
 interface LiveTurn {
@@ -327,6 +333,8 @@ export class RunManager {
       addDirs: spec.addDirs && spec.addDirs.length ? spec.addDirs : undefined,
       agent: agentOf(spec.agent).id,
       ...(spec.autonomous ? { autonomous: true } : {}),
+      ...(spec.botId ? { botId: spec.botId } : {}),
+      ...(spec.automatic ? { turnAutomatic: true } : {}),
       status: "running",
       startedAt: new Date().toISOString(),
       endedAt: null,
@@ -551,6 +559,8 @@ export class RunManager {
       meta.effort = opts.effort ?? null;
       meta.resolvedModel = null;
     }
+    if (opts.automatic) meta.turnAutomatic = true;
+    else delete meta.turnAutomatic;
     const files = this._claim(id, ids);
     this._turn(meta, text || "See the attached files.", files);
     // Someone answered (or this is the queue going out): the dashboard's own answer is no longer needed,
@@ -631,7 +641,8 @@ export class RunManager {
     const auto = meta.queued.filter((q) => q.auto);
     const text = auto.length ? queuedText([...auto, ...meta.queued.filter((q) => !q.auto)])
       : (meta.status === "waiting" ? QUEUED_OVER_QUESTION + "\n\n" : "") + queuedText(meta.queued);
-    const sent = this.reply(id, text, opts); // throws, leaving the queue as it was, if the run can't take a reply
+    // Only the dashboard's own answer (an autonomous run's question) isn't a person's turn.
+    const sent = this.reply(id, text, { ...opts, automatic: meta.queued.every((q) => q.auto) }); // throws, leaving the queue as it was, if the run can't take a reply
     // The agent couldn't be started (the run failed on the spot): nothing went out, so the
     // queue stays, held (not retried) until it's sent by hand. A blocker from before (a run or
     // usage limit) is cleared, or the 30-second retry would keep sending it.
@@ -881,11 +892,13 @@ export class RunManager {
   }
 
   /** The routine Claude proposed in this run was created as `routineId`. */
-  markRoutineCreated(id: string, routineId: string): RunMeta {
+  markRoutineCreated(id: string, routineId: string, opts: { auto?: boolean } = {}): RunMeta {
     const live = this.live.get(id);
     const meta = live ? live.meta : this.get(id);
     if (!meta || !meta.routineProposal) throw httpError(404, "This run hasn't proposed a routine.");
     meta.routineProposal.routineId = routineId;
+    if (opts.auto) meta.routineProposal.autoCreated = true;
+    else delete meta.routineProposal.autoCreated;
     this._save(meta);
     return meta;
   }
@@ -1524,12 +1537,16 @@ export function applyRoutineBlock(meta: RunMeta, text: string, now = new Date())
   else {
     const d = json.data;
     try {
+      // A bot's run: the routine is one of its schedules (whatever the block says), and the bot's own
+      // workspace, model and effort apply when it fires, so a later change to the bot reaches it.
+      const bot = meta.botId || undefined;
       const { id: _id, enabled: _on, ...routine } = checkRoutine({
         ...d,
         id: "proposal",
-        workspace: d.workspace || meta.workspace || undefined,
-        model: d.model || meta.model || undefined,
-        effort: d.effort || meta.effort || undefined,
+        bot,
+        workspace: d.workspace || (bot ? undefined : meta.workspace) || undefined,
+        model: d.model || (bot ? undefined : meta.model) || undefined,
+        effort: d.effort || (bot ? undefined : meta.effort) || undefined,
       });
       proposal.routine = routine;
     } catch (e) {

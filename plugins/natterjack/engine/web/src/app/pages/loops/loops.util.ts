@@ -42,6 +42,8 @@ export interface RoutineDraft {
   /** Kept as they were when editing: the form doesn't show them, and saving replaces the routine. */
   enabled: boolean;
   permissionMode: string;
+  /** The bot whose schedule it is (Routine.bot), or ''. */
+  bot: string;
 }
 
 export function blankDraft(): RoutineDraft {
@@ -49,7 +51,7 @@ export function blankDraft(): RoutineDraft {
     id: null, label: '', what: 'prompt', prompt: '', preset: '', args: {},
     when: 'at', at: '09:00', every: '2h', between: false, from: '08:00', to: '18:00',
     days: 'weekdays', custom: ['mon'], mode: 'fresh', workspace: '', model: '', effort: '', catchUp: '',
-    enabled: true, permissionMode: '',
+    enabled: true, permissionMode: '', bot: '',
   };
 }
 
@@ -76,6 +78,7 @@ export function draftFrom(r: Partial<RoutineView> & { prompt?: string }): Routin
   d.catchUp = r.catchUpMinutes != null ? String(r.catchUpMinutes) : '';
   d.enabled = r.enabled !== false;
   d.permissionMode = r.permissionMode || '';
+  d.bot = r.bot || '';
   return d;
 }
 
@@ -83,6 +86,7 @@ export function draftFrom(r: Partial<RoutineView> & { prompt?: string }): Routin
 export function draftToInput(d: RoutineDraft, presets: Preset[] = []): RoutineInput {
   const out: RoutineInput = { label: d.label.trim() || undefined, enabled: d.enabled };
   if (d.permissionMode) out.permissionMode = d.permissionMode as RoutineInput['permissionMode'];
+  if (d.bot) out.bot = d.bot;
   if (d.id) out.id = d.id;
   if (d.what === 'preset') {
     out.preset = d.preset;

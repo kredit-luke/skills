@@ -32,7 +32,7 @@ test("checkRoutine: tidies a good routine and says what's wrong with a bad one",
 });
 
 test("ROUTINE_KEYS holds every key checkRoutine keeps (team edits leave only the others alone)", () => {
-  const full = checkRoutine({ id: "a", enabled: true, label: "A", preset: "brief", args: { x: "1" }, at: "09:00", days: "weekdays", mode: "continue", workspace: "w", model: "opus", effort: "high", permissionMode: "plan", catchUpMinutes: 5 }, { presets: ["brief"] });
+  const full = checkRoutine({ id: "a", enabled: true, label: "A", preset: "brief", args: { x: "1" }, at: "09:00", days: "weekdays", mode: "continue", workspace: "w", model: "opus", effort: "high", permissionMode: "plan", catchUpMinutes: 5, bot: "jira-watch" }, { presets: ["brief"] });
   const timed = checkRoutine({ id: "b", prompt: "x", every: "1h", between: "08:00-18:00" });
   for (const k of [...Object.keys(full), ...Object.keys(timed)]) assert.ok(ROUTINE_KEYS.has(k), k);
 });

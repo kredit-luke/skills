@@ -161,6 +161,13 @@ export interface RunMeta {
   addDirs?: string[];
   /** The agent CLI that runs it ('claude' when missing: runs from before agents). */
   agent?: AgentId;
+  /** Started as a bot (Bot.id): its instructions and memory are in every turn, and the Runs page lists it in the bot's channel. */
+  botId?: string;
+  /**
+   * The latest turn wasn't started by a person: a routine, a watch's wake-up, or the dashboard's
+   * answer to an autonomous run. A bot creates routines on its own only from a person's turn.
+   */
+  turnAutomatic?: boolean;
   /**
    * Nobody answers this run's questions (a preset's `auto` option, the Factory's autonomous mode, or
    * `autonomous` on the launch): its rules say to decide and record instead of asking.
@@ -379,6 +386,8 @@ export interface RoutineProposal {
   /** Why the block couldn't be used (the run page says so instead of offering Create). */
   error?: string | null;
   routineId?: string | null;
+  /** A bot's run, from a turn a person started: the routine was created without a click (Undo deletes it). */
+  autoCreated?: boolean;
 }
 
 /**
@@ -507,6 +516,8 @@ export interface LaunchRequest {
   attachments?: string[];      // ids from POST /api/attachments
   /** Nobody will answer its questions: it decides and records instead (RunMeta.autonomous). A preset's `auto` option on sets it too. */
   autonomous?: boolean;
+  /** Run as this bot (Bot.id): its agent, model, effort, workspace and permissions fill in what the launch leaves out. */
+  botId?: string;
 }
 
 /** POST /api/runs/:id/reply  { text, attachments? } → { run }   409 while a turn is running or after hand-off */
@@ -665,6 +676,8 @@ export interface Routine {
   effort?: Effort;
   permissionMode?: PermissionMode;
   catchUpMinutes?: number;
+  /** One of this bot's schedules (Bot.id): it runs as the bot, and its model/effort override the bot's only when set. */
+  bot?: string;
   enabled: boolean;
 }
 /** POST /api/routines body: a routine to create (no id) or replace (your own only). */
@@ -702,6 +715,44 @@ export interface RoutinesResponse {
   loops?: RunMeta[];
   error?: string;
 }
+/**
+ * A bot: a named agent with its own instructions, LLM, color and icon (server/src/bots.ts).
+ * Yours live in .claude/ledger/bots/<id>/, the team's in .claude/dashboard/bots/<id>/ (added
+ * through a PR); each folder has bot.json (these fields but `instructions`) and instructions.md.
+ * Its memory (memory.md) is always per person, in the ledger. Its schedules are routines with
+ * `bot` set; a run started as it carries `botId`.
+ */
+export interface Bot {
+  id: string;
+  name: string;
+  description?: string;
+  /** "#rrggbb": its channel, icon and run rows. */
+  color: string;
+  /** A built-in icon name (web/src/app/shared/icon.component.ts). */
+  icon?: string;
+  agent?: AgentId;
+  /** An alias or full id, or a local/team model (local/<tag>, team/<endpoint>/<model>). */
+  model?: string;
+  effort?: Effort;
+  workspace?: string;
+  permissionMode?: PermissionMode;
+  /** Its runs start read-only. */
+  planMode?: boolean;
+  /** What it does and how: added to the system prompt of every turn it runs. */
+  instructions: string;
+}
+/** POST /api/bots { bot } body: one of yours to create (no id) or replace. Team bots change through a PR. */
+export type BotInput = Omit<Bot, 'id'> & { id?: string };
+export interface BotView extends Bot {
+  /** Yours (ledger) or the team's (.claude/dashboard/bots, read-only here). */
+  source: 'team' | 'personal';
+  /** Why it can't run (a bad bot.json): it shows, but launches are refused. */
+  problem?: string | null;
+  /** Its memory file's size in bytes (0 until a run writes one). */
+  memoryBytes: number;
+}
+/** GET /api/bots; POST /api/bots and /api/bots/:id/delete return it too (with `bot` after a save). */
+export interface BotsResponse { bots: BotView[]; bot?: Bot }
 /** A workspace skill, or (with `plugin`) one from an enabled Claude Code plugin, named `<plugin>:<skill>`. */
 export interface SkillInfo { name: string; description: string; argumentHint: string; plugin?: string }
 /**

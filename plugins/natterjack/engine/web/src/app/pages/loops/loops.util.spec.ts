@@ -21,6 +21,9 @@ describe('loops.util', () => {
     expect(out.enabled).toBe(false);
     expect(out.permissionMode).toBe('plan');
     expect(draftToInput(blankDraft()).enabled).toBe(true);
+    // A bot's schedule stays the bot's (the form has no bot field yet).
+    expect(draftToInput(draftFrom(view({ id: 'b', prompt: 'Check Jira.', every: '1h', bot: 'jira-watch' }))).bot).toBe('jira-watch');
+    expect('bot' in draftToInput(blankDraft())).toBe(false);
   });
 
   it('keeps only the chosen preset\'s args', () => {
