@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import type { AgentId, BotsResponse, BotView } from '../../../../../shared/api';
@@ -67,9 +67,9 @@ interface PendingIcon { blob: Blob; url: string }
               }
             </div>
             <div class="icon-acts">
-              <label class="btn sm">Upload image
-                <input type="file" accept="image/png,image/webp,image/svg+xml" (change)="upload($event)" hidden />
-              </label>
+              <!-- A button, not a label: the form's label styles (caps, mono) would apply to it. -->
+              <input #iconFile type="file" accept="image/png,image/webp,image/svg+xml" (change)="upload($event)" hidden />
+              <button type="button" class="btn sm" (click)="iconFile.click()">Upload image</button>
               <button type="button" class="btn sm" (click)="generate()" [disabled]="generating() || !d.name.trim()" [title]="d.name.trim() ? 'Claude draws an icon from the name and what the bot does' : 'Name the bot first'">
                 {{ generating() ? 'Drawing…' : 'Generate with Claude' }}
               </button>
@@ -165,6 +165,16 @@ export class BotsComponent implements OnInit, OnDestroy {
   private readonly removeImage = signal(false);
   /** Bumped when the draft (edited in place) changes what the preview shows. */
   private readonly version = signal(0);
+  /** ?edit=<id>: opened once that bot is in the list (from the stream or a load, whichever comes first). */
+  private readonly editWanted = signal<string | null>(null);
+
+  constructor() {
+    effect(() => {
+      const id = this.editWanted();
+      const b = id ? this.bots().find((x) => x.id === id && x.source === 'personal') : null;
+      if (b) untracked(() => { this.editWanted.set(null); this.edit(b); });
+    });
+  }
 
   readonly bots = computed(() => this.data.bots() || []);
   readonly workspaces = computed(() => this.data.deck()?.workspaces || [{ slug: 'main', name: 'main' }]);
@@ -186,7 +196,7 @@ export class BotsComponent implements OnInit, OnDestroy {
     const q = this.route.snapshot.queryParamMap;
     const editId = q.get('edit');
     if (q.get('new')) this.openNew();
-    else if (editId) void this.data.loadBots().then(() => { const b = this.bots().find((x) => x.id === editId && x.source === 'personal'); if (b) this.edit(b); });
+    else if (editId) this.editWanted.set(editId);
   }
 
   ngOnDestroy(): void { this.setPending(null); }
