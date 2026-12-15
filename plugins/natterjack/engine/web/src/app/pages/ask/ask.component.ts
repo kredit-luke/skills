@@ -168,7 +168,7 @@ export class AskComponent implements OnInit {
   private async runSearch(): Promise<void> {
     const q = this.q().trim();
     const seq = ++this.seq;
-    this.router.navigate([], { queryParams: { q: q || null }, queryParamsHandling: 'merge', replaceUrl: true });
+    // Not mirrored into the URL: the question would end up in the browser's history and address bar.
     if (!q) { this.search.set(null); return; }
     try {
       const d = await this.api.get<SearchResponse>('/api/search?limit=12&q=' + encodeURIComponent(q));
