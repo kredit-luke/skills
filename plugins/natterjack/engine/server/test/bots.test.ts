@@ -110,6 +110,15 @@ test("botPrompt: the bot's name, instructions and memory file, and how to add a 
 
 // ------------------------------------------------------------ schedules
 
+test("routines: a bot's schedule takes Copilot and Codex efforts (the launch checks them against the bot's agent)", () => {
+  assert.equal(checkRoutine({ id: "a", prompt: "x", every: "1h", bot: "codex-bot", effort: "none" }).effort, "none");
+  assert.equal(checkRoutine({ id: "a", prompt: "x", every: "1h", bot: "codex-bot", effort: "ultra" }).effort, "ultra");
+  assert.throws(() => checkRoutine({ id: "a", prompt: "x", every: "1h", effort: "none" }), /Unknown effort/, "not without a bot");
+  const meta = { workspace: "main", botId: "codex-bot", routineProposal: null } as unknown as RunMeta;
+  applyRoutineBlock(meta, '<<ROUTINE>>{"label":"Deep","prompt":"x","at":"09:00","effort":"ultra"}<</ROUTINE>>');
+  assert.equal(meta.routineProposal!.error, null);
+});
+
 test("routines: `bot` makes one a bot's schedule; a gone bot's routine shows a problem instead of firing", () => {
   assert.equal(checkRoutine({ id: "a", prompt: "x", every: "1h", bot: "jira-watch" }).bot, "jira-watch");
   assert.throws(() => checkRoutine({ id: "a", prompt: "x", every: "1h", bot: "Not A Bot" }), /Unknown bot/);

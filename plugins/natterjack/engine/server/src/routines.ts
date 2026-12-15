@@ -35,6 +35,8 @@ export const ROUTED_MODEL_RE = /^(local|team)\/\S{1,160}$/;
 const TICK_WINDOW_MS = 60 * 1000;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const PERMISSION_MODES = ["auto", "acceptEdits", "dontAsk", "plan"];
+/** Efforts Copilot and Codex take besides Claude's (main.ts AGENT_EFFORTS). */
+export const BOT_EXTRA_EFFORTS = ["ultra", "none"];
 
 /** The keys checkRoutine keeps (routines.test.ts checks it); anything else in a deck.json routine is left alone when it's edited. */
 export const ROUTINE_KEYS = new Set(["id", "enabled", "label", "preset", "args", "prompt", "at", "every", "between", "days", "mode", "workspace", "model", "effort", "permissionMode", "catchUpMinutes", "bot"]);
@@ -128,7 +130,8 @@ export function checkRoutine(input: any, opts: { presets?: string[]; defaultEnab
   }
   const effort = str(input.effort);
   if (effort) {
-    if (!EFFORTS.includes(effort)) throw new Error(`Unknown effort ${effort}.`);
+    // A bot's schedule may run Copilot or Codex, which take more efforts: the launch checks them against its agent.
+    if (!(str(input.bot) ? [...EFFORTS, ...BOT_EXTRA_EFFORTS] : EFFORTS).includes(effort)) throw new Error(`Unknown effort ${effort}.`);
     out.effort = effort as Routine["effort"];
   }
   const mode = str(input.permissionMode);

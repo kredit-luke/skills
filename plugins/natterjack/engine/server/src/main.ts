@@ -1428,8 +1428,6 @@ function launchRun(body: LaunchRequest, trigger: string): RunMeta {
     body = { ...body };
     for (const [k, v] of Object.entries(fill)) if (!given((body as any)[k]) && given(v)) (body as any)[k] = v;
     if (body.planMode === undefined && bot.planMode) body.planMode = true;
-    // A Claude alias or effort the launch picked means nothing to a Copilot or Codex bot: its own apply.
-    if (bot.agent && bot.agent !== "claude" && body.agent === bot.agent && !given(bot.model)) body.model = undefined;
   }
   const presetAgent = body.presetId ? (deck.preset(body.presetId) as any)?.agent : undefined;
   const agentId = body.agent ?? presetAgent ?? deck.config().defaults.agent ?? "claude";
@@ -1565,7 +1563,8 @@ function routinePrompt(r: Routine): string {
 function fireRoutine(r: Routine, lastRunId: string | null): FireOutcome {
   if (r.mode === "continue" && lastRunId) {
     const last = runs.get(lastRunId);
-    if (last && REPLYABLE.has(last.status) && !last.remote && !last.handoffPendingAt) {
+    // Only a run of the same bot (or of none): after the routine's bot changed, a new run starts as the new one.
+    if (last && REPLYABLE.has(last.status) && !last.remote && !last.handoffPendingAt && (last.botId || "") === (r.bot || "")) {
       const text = `[Dashboard routine] ${r.label || r.id}: the next scheduled run (${describeSchedule(r)}).\n\n${routinePrompt(r)}`;
       return { ok: true, runId: replyToRun(lastRunId, { text, automatic: true }).id };
     }

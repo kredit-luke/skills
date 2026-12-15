@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Bot, BotInput, BotView, RunMeta } from "../../shared/api.ts";
 import { writeAtomic } from "./atomic-write.ts";
-import { EFFORTS, MODEL_RE, PERMISSION_MODES, ROUTED_MODEL_RE } from "./routines.ts";
+import { BOT_EXTRA_EFFORTS, EFFORTS, MODEL_RE, PERMISSION_MODES, ROUTED_MODEL_RE } from "./routines.ts";
 
 export const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const NAME_MAX = 40;
@@ -24,7 +24,7 @@ const COLOR_RE = /^#[0-9a-f]{6}$/i;
 const ICON_RE = /^[a-z][a-z0-9-]{0,30}$/;
 const AGENTS = ["claude", "copilot", "codex"];
 /** Efforts Copilot and Codex take besides Claude's (main.ts AGENT_EFFORTS). */
-const OTHER_AGENT_EFFORTS = [...EFFORTS, "ultra", "none"];
+const OTHER_AGENT_EFFORTS = [...EFFORTS, ...BOT_EXTRA_EFFORTS];
 /** A new bot's color when none is given. */
 export const DEFAULT_BOT_COLOR = "#6366f1";
 
