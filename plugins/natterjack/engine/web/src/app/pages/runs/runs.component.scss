@@ -42,12 +42,17 @@
 }
 .panel-h select { padding: 4px 8px; font-size: 12.5px; }
 .panel-h .shown { font-size: 12px; color: var(--text-muted); }
-.chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 10px; border-bottom: 1px solid var(--line-soft); align-items: center; }
-.list-filters { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); font-size: 12px; color: var(--ink-soft); }
-.list-filters .run-search { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 12px; color: var(--ink); padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface); }
-.list-filters .run-search:focus { outline: none; border-color: var(--border-strong); }
-.list-filters label { white-space: nowrap; }
-.list-filters select { flex: 0 1 auto; min-width: 0; max-width: 45%; font-size: 12px; }
+.hist-filters { border-bottom: 1px solid var(--line-soft); padding: 8px 12px; display: flex; flex-direction: column; gap: 7px; }
+.hf-row { display: flex; gap: 6px; align-items: center; }
+.hf-row .run-search { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 12px; color: var(--ink); padding: 3px 10px; border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface); }
+.hf-row .run-search:focus { outline: none; border-color: var(--border-strong); }
+.hf-more { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; padding: 8px 10px; background: var(--paper-2); border-radius: 10px; font-size: 12px; color: var(--ink-soft); }
+.hf-more label:not(.chk) { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 120px; }
+.hf-more select { font-size: 12px; min-width: 0; width: 100%; }
+.hf-more .chk { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; padding-bottom: 4px; }
+.hf-active { display: flex; flex-wrap: wrap; gap: 5px; }
+.hf-active .dot { width: 8px; height: 8px; border-radius: 50%; border: 1px solid #fff; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .chip { border: 1px solid var(--border); background: var(--surface); border-radius: var(--r-pill); padding: 2px 9px; font-size: 12px; color: var(--ink-soft); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
 .chip:hover { border-color: var(--border-strong); color: var(--ink); }
 .chip.on { background: var(--brand-800); border-color: var(--brand-800); color: #fff; }

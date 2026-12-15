@@ -30,7 +30,7 @@ const ENDPOINT_EXAMPLE = `{
   styleUrl: './models.component.scss',
   template: `
     @let m = data.models();
-    <dash-page-header eyebrow="Agents" title="Models" [sub]="sub()">
+    <dash-page-header eyebrow="AI" title="Models" [sub]="sub()">
       <button class="btn sm" (click)="refresh()" [disabled]="busy()">{{ busy() ? 'Checking…' : 'Refresh' }}</button>
     </dash-page-header>
 

@@ -37,7 +37,22 @@ const PATHS: Record<string, string> = {
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>',
   terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>',
   settings: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 17h5"/><circle cx="12" cy="3.5" r="1"/>',
+  bug: '<rect x="7" y="7" width="10" height="13" rx="5"/><path d="M12 11v9M9 4l1.5 2M15 4l-1.5 2M3 12h4M17 12h4M4 7l3 2M20 7l-3 2M4 18l3-2M20 18l-3-2"/>',
+  chart: '<path d="M4 20V4M4 20h16M8 16l4-5 3 3 5-6"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  rocket: '<path d="M5 15c-1.5 1.3-2 5-2 5s3.7-.5 5-2M9 13l-3-1 3-5h5M11 15l1 3 5-3v-5M14 7c2-2.5 4.5-3.5 7-4-.5 2.5-1.5 5-4 7l-6 6-3-3z"/>',
+  star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/>',
+  flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  code: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  heart: '<path d="M12 20s-7-4.5-9-9a4.5 4.5 0 018-3.5 4.5 4.5 0 018 3.5c-2 4.5-9 9-9 9z"/>',
 };
+
+/** The built-in icons a bot can have (the Bots page's picker). */
+export const BOT_ICONS = ['bot', 'issues', 'reviews', 'bug', 'code', 'chart', 'mail', 'chat', 'calendar', 'meetings', 'shield', 'rocket', 'star', 'check', 'flag', 'heart', 'eye', 'search', 'bolt', 'docs', 'people', 'infrastructure', 'package', 'sun'];
 
 @Component({
   selector: 'dash-icon',

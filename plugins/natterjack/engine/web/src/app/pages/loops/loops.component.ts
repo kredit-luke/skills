@@ -1,12 +1,15 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { RoutineInput, RoutineView, RoutinesResponse, RunMeta } from '../../../../../shared/api';
+import type { BotView, RoutineInput, RoutineView, RoutinesResponse, RunMeta } from '../../../../../shared/api';
 import { DAY_KEYS } from '../../../../../shared/loops';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
 import { ToastService } from '../../core/toast.service';
 import { relTime } from '../../core/util';
+import { agentLabel } from '../../core/agents';
+import { BotAvatarComponent } from '../../shared/bot-avatar.component';
+import { botReadOnly, llmSummary } from '../bots/bots.util';
 import { PageHeaderComponent } from '../../shared/page-header.component';
 import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, watchKindLabel, watchWhat, watching } from './loops.util';
 
@@ -14,27 +17,38 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
  * Loops: everything that wakes Claude by itself. Routines start a run on a schedule (the
  * team's from deck.json, your own from .claude/ledger/routines.json); run loops are runs
  * that watch something (a <<WATCH>> block: PRs, an interval, a command) and resume when
- * it's time. ?new=1 opens the form, ?fromRun=<id> fills it from a run (Make this a routine).
+ * it's time. ?new=1 opens the form, ?fromRun=<id> fills it from a run (Make this a routine),
+ * ?bot=<id> shows only that bot's schedules (the Bots page's Schedules) and new ones are for it.
  */
 @Component({
   selector: 'dash-loops',
-  imports: [FormsModule, PageHeaderComponent, RouterLink],
+  imports: [FormsModule, PageHeaderComponent, RouterLink, BotAvatarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './loops.component.scss',
   template: `
-    <dash-page-header eyebrow="Agents" title="Loops"
+    <dash-page-header eyebrow="AI" title="Loops"
       sub="What wakes Claude by itself: routines start a run on a schedule, and run loops resume a run when what it watches changes or its interval comes round." />
 
+    <div class="loops-layout">
+    <div class="loops-main">
     <div class="panel">
       <div class="panel-h">
-        <h2>Routines</h2>
-        @if (!draft()) { <button class="btn sm primary" (click)="openNew()">New routine</button> }
+        <h2>{{ botFilter() ? (botFilter()!.name + "'s schedules") : 'Routines' }}</h2>
+        @if (!draft()) { <button class="btn sm primary" (click)="openNew()">{{ botFilter() ? 'New schedule' : 'New routine' }}</button> }
       </div>
       @if (draft(); as d) {
         <form class="form routine-form" (ngSubmit)="save()">
-          <label class="full">Name
+          <label [class.full]="!bots().length">Name
             <input name="label" [(ngModel)]="d.label" placeholder="Morning brief" maxlength="80" />
           </label>
+          @if (bots().length) {
+            <label>Bot
+              <select name="bot" [(ngModel)]="d.bot" (ngModelChange)="touch()" title="The bot runs it: its instructions, memory, LLM and effort">
+                <option value="">None (a plain run)</option>
+                @for (b of bots(); track b.id) { <option [value]="b.id">{{ b.name }}</option> }
+              </select>
+            </label>
+          }
           <div class="full field">
             <span class="fl">What it runs</span>
             <div class="seg">
@@ -100,19 +114,19 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
           </label>
           <label>Workspace
             <select name="workspace" [(ngModel)]="d.workspace">
-              <option value="">Default (the preset's, or main)</option>
+              <option value="">{{ d.bot ? "Default (the bot's, or main)" : "Default (the preset's, or main)" }}</option>
               @for (w of workspaces(); track w.slug) { <option [value]="w.slug">{{ w.name }}</option> }
             </select>
           </label>
           <label>Model
             <select name="model" [(ngModel)]="d.model">
-              <option value="">Default ({{ data.deck()?.defaults?.model }})</option>
+              <option value="">{{ d.bot ? "The bot's" : 'Default (' + data.deck()?.defaults?.model + ')' }}</option>
               @for (m of models(); track m) { <option [value]="m">{{ m }}</option> }
             </select>
           </label>
           <label>Effort
             <select name="effort" [(ngModel)]="d.effort">
-              <option value="">Default ({{ data.deck()?.defaults?.effort }})</option>
+              <option value="">{{ d.bot ? "The bot's" : 'Default (' + data.deck()?.defaults?.effort + ')' }}</option>
               @for (e of efforts(); track e) { <option [value]="e">{{ e }}</option> }
             </select>
           </label>
@@ -133,7 +147,7 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
             <span class="form-err">{{ formError() }}</span>
             <span class="acts">
               <button type="button" class="btn sm ghost" (click)="cancel()">Cancel</button>
-              <button type="submit" class="btn sm primary" [disabled]="saving()">{{ d.id ? 'Save' : 'Create routine' }}</button>
+              <button type="submit" class="btn sm primary" [disabled]="saving()">{{ d.id ? 'Save' : d.bot ? 'Create schedule' : 'Create routine' }}</button>
             </span>
           </div>
         </form>
@@ -143,7 +157,9 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
           <div class="routine-row" [class.off]="!r.enabled">
             <div class="main">
               <div class="t">
+                @if (botOf(r); as b) { <dash-bot-avatar [bot]="b" [size]="18" [title]="b.name" /> }
                 {{ r.label || r.id }}
+                @if (botOf(r); as b) { <span class="tag" [style.border-color]="b.color">{{ b.name }}</span> }
                 <span class="tag" [class.routine]="r.source === 'team'">{{ r.source === 'team' ? 'team' : 'yours' }}</span>
                 @if (r.mode === 'continue') { <span class="tag">continues</span> }
                 @if (r.overridden) { <span class="tag amber">{{ r.enabled ? 'on for you' : 'off for you' }}</span> }
@@ -175,7 +191,9 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
             </div>
           </div>
         } @empty {
-          @if (data.routines() !== null) {
+          @if (data.routines() !== null && botFilter()) {
+            <div class="empty">{{ botFilter()!.name }} has no schedules yet. Add one with <b>New schedule</b>, or message the bot ("every weekday at 9, …") and it sets one up.</div>
+          } @else if (data.routines() !== null) {
             <div class="empty">No routines yet. Create one here, ask Claude in any run to set one up, or use <b>Make this a routine</b> on a run's page.</div>
           } @else { <div class="empty">Loading…</div> }
         }
@@ -220,6 +238,41 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
         }
       </div>
     </div>
+    </div>
+    @if (bots().length) {
+      <aside class="loops-side">
+        @if (draftBot(); as b) {
+          <div class="panel runs-as" [style.border-left-color]="b.color">
+            <div class="panel-h"><h2>Runs as</h2></div>
+            <div class="ra-body">
+              <dash-bot-avatar [bot]="b" [size]="44" />
+              <div class="ra-main">
+                <div class="ra-name">{{ b.name }}</div>
+                @if (b.description) { <div class="h">{{ b.description }}</div> }
+                <div class="h">{{ botLlm(b) }}</div>
+                <div class="h">Each run gets the bot's instructions and memory; the prompt here is what it does this time.</div>
+                <a class="h" routerLink="/bots" [queryParams]="{ edit: b.id }">Edit the bot</a>
+              </div>
+            </div>
+          </div>
+        }
+        <div class="panel">
+          <div class="panel-h"><h2>Bots</h2></div>
+          <div class="bot-list" role="list">
+            <button type="button" class="bot-item" role="listitem" [class.on]="!botId()" (click)="showBot('')">
+              <span class="all-ic">∗</span><span class="bn">All routines</span><span class="bc">{{ (data.routines() || []).length }}</span>
+            </button>
+            @for (b of bots(); track b.id) {
+              <button type="button" class="bot-item" role="listitem" [class.on]="b.id === botId()" [style.--bot]="b.color" (click)="showBot(b.id)"
+                [title]="'Show the schedules of ' + b.name">
+                <dash-bot-avatar [bot]="b" [size]="24" /><span class="bn">{{ b.name }}</span><span class="bc">{{ schedulesOf(b.id) }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      </aside>
+    }
+    </div>
   `,
 })
 export class LoopsComponent implements OnInit {
@@ -241,7 +294,17 @@ export class LoopsComponent implements OnInit {
   /** The team routine as the form loaded it: the server refuses the save if deck.json changed it since. */
   private teamBase: Record<string, unknown> | null = null;
 
-  readonly routines = computed(() => this.data.routines() || []);
+  /** ?bot=<id>: only that bot's routines; new ones are for it. */
+  readonly botId = signal('');
+  readonly bots = computed<BotView[]>(() => this.data.bots() || []);
+  readonly botFilter = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
+  /** The bot the open form's schedule runs as (follows its Bot dropdown). */
+  readonly draftBot = computed(() => { const id = this.draft()?.bot; return id ? this.bots().find((b) => b.id === id) || null : null; });
+  readonly routines = computed(() => {
+    const all = this.data.routines() || [];
+    const id = this.botId();
+    return id ? all.filter((r) => r.bot === id) : all;
+  });
   /**
    * Every run with a watch on: the routines topic's list (all of them, however old), each
    * replaced by its fresher copy from the runs feed when that has it, plus mirrored runs.
@@ -264,7 +327,9 @@ export class LoopsComponent implements OnInit {
   ngOnInit(): void {
     this.data.loadRoutines();
     if (!this.data.deck()) this.data.loadDeck();
+    if (this.data.bots() === null) this.data.loadBots();
     const q = this.route.snapshot.queryParamMap;
+    this.botId.set(q.get('bot') || '');
     const fromRun = q.get('fromRun');
     if (fromRun) void this.fillFromRun(fromRun);
     else if (q.get('new')) this.openNew();
@@ -275,13 +340,21 @@ export class LoopsComponent implements OnInit {
   lastOf(r: RoutineView) { return lastSummary(r); }
   kind(r: RunMeta): string { return watchKindLabel(r.watch!); }
   what(r: RunMeta): string { return watchWhat(r.watch!); }
+  schedulesOf(id: string): number { return (this.data.routines() || []).filter((r) => r.bot === id).length; }
+  botLlm(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
+  /** Show one bot's schedules (or all): kept in the URL as ?bot=. */
+  showBot(id: string): void {
+    this.botId.set(id);
+    void this.router.navigate([], { queryParams: { bot: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
+  }
+  botOf(r: RoutineView): BotView | null { return r.bot ? this.bots().find((b) => b.id === r.bot) || null : null; }
   touch(): void { this.version.update((n) => n + 1); this.draft.set({ ...this.draft()! }); }
 
   openNew(): void {
     this.formError.set('');
     this.editingTeam.set(false);
     this.teamBase = null;
-    this.draft.set(blankDraft());
+    this.draft.set({ ...blankDraft(), bot: this.botId() });
   }
 
   edit(r: RoutineView): void {
@@ -297,7 +370,9 @@ export class LoopsComponent implements OnInit {
   cancel(): void {
     this.draft.set(null);
     this.formError.set('');
-    if (this.route.snapshot.queryParamMap.keys.length) void this.router.navigate([], { queryParams: {} });
+    // Keeps ?bot= (the list stays on that bot's schedules); drops ?new= and ?fromRun=.
+    const q = this.route.snapshot.queryParamMap;
+    if (q.has('new') || q.has('fromRun')) void this.router.navigate([], { queryParams: { bot: this.botId() || null }, replaceUrl: true });
   }
 
   toggleDay(k: string): void {

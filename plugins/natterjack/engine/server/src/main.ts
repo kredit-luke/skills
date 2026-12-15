@@ -42,7 +42,7 @@ import { IMPLEMENT_PROMPT, REPLYABLE, RunManager, TERMINAL_QUIET_MS, httpError, 
 import { claudeDir, findSession, forkSession, isInside, listSessions as listTerminalSessions, suggestFolders, type SessionInfo } from "./sessions.ts";
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
-import { Bots, autoCreatesRoutine, botPrompt } from "./bots.ts";
+import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, iconPrompt, svgFromAnswer } from "./bots.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
@@ -82,7 +82,7 @@ import { People } from "./people/index.ts";
 import { Connections, listedName, samePath } from "./connections.ts";
 import { McpLogin, PTY_SIGN_IN } from "./mcp-login.ts";
 import { Search } from "./search.ts";
-import { claudeAuth, claudeAuthCached, claudeEnv } from "./claude.ts";
+import { askClaude, claudeAuth, claudeAuthCached, claudeEnv } from "./claude.ts";
 import { infrastructure } from "./infrastructure.ts";
 import { RunChanges } from "./run-changes.ts";
 import type { RunWorktree } from "./run-changes.ts";
@@ -1543,6 +1543,12 @@ function autoCreateBotRoutine(meta: RunMeta) {
 function botsView(): BotsResponse {
   return { bots: bots.view() };
 }
+/** After a bot changed: every open page, now. */
+function botsChanged(): BotsResponse {
+  const v = botsView();
+  live.publish("bots", v);
+  return v;
+}
 
 // Routines (routines.ts): team ones from deck.json, your own from the ledger, started on their schedule.
 const routines = new Routines(path.join(LEDGER_DIR, "routines.json"), () => {
@@ -1626,6 +1632,7 @@ live.register("overview", getOverview, 5000);
 live.register("status", sharedStatus, 5000);
 live.register("deck", deckView, 30000);
 live.register("routines", routinesView, 30000);
+live.register("bots", botsView, 60000);
 live.register("inbox", () => inbox.get(false), 60000);
 live.register("models", () => models.view(), 30000);
 live.register("factory", factoryBoard, 5000);
@@ -2463,6 +2470,15 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     if (p === "/api/deck") return sendJson(res, deckView());
     if (p === "/api/routines") return sendJson(res, routinesView());
     if (p === "/api/bots") return sendJson(res, botsView());
+    const botIcon = p.match(/^\/api\/bots\/([a-z0-9-]+)\/icon$/);
+    if (botIcon) {
+      const icon = bots.iconFile(botIcon[1]);
+      if (!icon) return sendError(res, 404, "No icon");
+      // An SVG can carry script: sandboxed, like run files (and it was sanitised when saved).
+      res.writeHead(200, { "Content-Type": icon.type, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" });
+      fs.createReadStream(icon.file).pipe(res);
+      return;
+    }
     if (p === "/api/sessions") {
       if (HOSTED) return sendJson(res, { sessions: [] } satisfies TerminalSessionsResponse);
       const now = Date.now();
@@ -2554,6 +2570,13 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 
   if (req.method !== "POST") return sendError(res, 405, "Method not allowed");
   if (req.headers["x-dash-token"] !== DASH_TOKEN) return sendError(res, 403, "Missing or stale token; reload the page.");
+  const botIconUpload = p.match(/^\/api\/bots\/([a-z0-9-]+)\/icon$/);
+  if (botIconUpload) {
+    // The raw image (not JSON): PNG, WebP or SVG.
+    const data = await readRawBody(req, ICON_MAX_BYTES, `An icon can be up to ${ICON_MAX_BYTES / 1024} KB.`);
+    try { bots.setIcon(botIconUpload[1], data); } catch (e) { throw httpError(400, (e as Error).message); }
+    return sendJson(res, botsChanged());
+  }
   if (p === "/api/attachments") {
     // The raw file (not JSON), named by ?name=.
     const data = await readRawBody(req, MAX_ATTACHMENT_BYTES);
@@ -2720,13 +2743,24 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     const input = body.bot && typeof body.bot === "object" ? body.bot : body;
     let bot;
     try { bot = bots.save(input); } catch (e) { throw httpError(400, (e as Error).message); }
-    return sendJson(res, { ...botsView(), bot });
+    return sendJson(res, { ...botsChanged(), bot });
   }
-  const botMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/(delete|clear-memory)$/);
+  if (p === "/api/bots/icon-generate") {
+    // Claude draws one (a short call with no tools); nothing is saved until the page uploads it.
+    const name = String(body.name || "").trim().slice(0, 40);
+    if (!name) throw httpError(400, "Give the bot a name first.");
+    let answer: string;
+    try {
+      answer = await askClaude(iconPrompt({ name, description: String(body.description || "").slice(0, 200), instructions: String(body.instructions || "") }), { model: "haiku", timeoutMs: 90_000 });
+    } catch (e) { throw httpError(502, `Couldn't draw one: ${(e as Error).message}`); }
+    try { return sendJson(res, { svg: svgFromAnswer(answer) }); } catch (e) { throw httpError(502, (e as Error).message); }
+  }
+  const botMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/(delete|clear-memory|icon-remove)$/);
   if (botMatch) {
     const [, id, action] = botMatch;
     try {
       if (action === "clear-memory") bots.clearMemory(id);
+      else if (action === "icon-remove") bots.removeIcon(id);
       else {
         bots.remove(id);
         // Its schedules go with it (yours; a team routine naming it shows the bot is gone).
@@ -2734,7 +2768,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         routinesChanged();
       }
     } catch (e) { throw httpError(400, (e as Error).message); }
-    return sendJson(res, botsView());
+    return sendJson(res, botsChanged());
   }
   const routineMatch = p.match(/^\/api\/routines\/([a-z0-9-]+)\/(delete|enabled|run)$/);
   if (routineMatch) {

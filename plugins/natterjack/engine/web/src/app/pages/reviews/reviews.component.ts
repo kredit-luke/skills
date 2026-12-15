@@ -25,7 +25,7 @@ const SUMMARY_ROWS = 40;
   imports: [PageHeaderComponent, RouterLink, FormsModule, ReviewDetailComponent, ReviewGuideComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <dash-page-header eyebrow="Agents" title="Reviews" [sub]="api.copy('reviewsSub', 'Open pull requests across your organizations, each with a short summary of what it does.')">
+    <dash-page-header eyebrow="AI" title="Reviews" [sub]="api.copy('reviewsSub', 'Open pull requests across your organizations, each with a short summary of what it does.')">
       @if (list()) { <span class="ty">{{ meta() }}</span> }
       <button class="btn ghost sm" type="button" (click)="load(true)" [disabled]="loading()">{{ loading() ? 'Refreshing…' : 'Refresh' }}</button>
     </dash-page-header>

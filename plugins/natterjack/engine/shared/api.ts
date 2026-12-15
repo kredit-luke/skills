@@ -750,8 +750,15 @@ export interface BotView extends Bot {
   problem?: string | null;
   /** Its memory file's size in bytes (0 until a run writes one). */
   memoryBytes: number;
+  /** Its uploaded or generated icon (GET /api/bots/:id/icon), or null for the built-in `icon`. */
+  iconUrl?: string | null;
 }
-/** GET /api/bots; POST /api/bots and /api/bots/:id/delete return it too (with `bot` after a save). */
+/**
+ * GET /api/bots; POST /api/bots and /api/bots/:id/delete return it too (with `bot` after a save).
+ * Icons: POST /api/bots/:id/icon (the raw PNG, WebP or SVG, up to 256 KB), /icon-remove, and
+ * POST /api/bots/icon-generate { name, description?, instructions? } → { svg } (Claude draws one;
+ * nothing is saved until it's uploaded). GET /api/bots/:id/icon serves it.
+ */
 export interface BotsResponse { bots: BotView[]; bot?: Bot }
 /** A workspace skill, or (with `plugin`) one from an enabled Claude Code plugin, named `<plugin>:<skill>`. */
 export interface SkillInfo { name: string; description: string; argumentHint: string; plugin?: string }

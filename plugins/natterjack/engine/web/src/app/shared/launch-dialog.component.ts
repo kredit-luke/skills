@@ -1,13 +1,15 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
-import type { AgentId, LaunchRequest, Preset, RunMeta } from '../../../../shared/api';
-import { defaultsFor } from '../core/agents';
+import type { AgentId, BotView, LaunchRequest, Preset, RunMeta } from '../../../../shared/api';
+import { agentLabel, defaultsFor } from '../core/agents';
 import { ApiService } from '../core/api.service';
 import { DataService } from '../core/data.service';
 import { LaunchService, type LaunchOptions } from '../core/launch.service';
 import { ToastService } from '../core/toast.service';
 import { AgentFieldsComponent } from './agent-fields.component';
+import { botReadOnly, llmSummary } from '../pages/bots/bots.util';
 import { AttachComponent } from './attach.component';
+import { BotAvatarComponent } from './bot-avatar.component';
 import { SlashInputComponent } from './slash-input.component';
 
 const PERM_LABELS: Record<string, string> = {
@@ -17,8 +19,12 @@ const PERM_LABELS: Record<string, string> = {
 /** The one dialog every "start a run" button goes through. */
 @Component({
   selector: 'dash-launch-dialog',
-  imports: [SlashInputComponent, AttachComponent, AgentFieldsComponent],
+  imports: [SlashInputComponent, AttachComponent, AgentFieldsComponent, BotAvatarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .bot-sel { display: flex; align-items: center; gap: 8px; }
+    .bot-llm { font-size: 13px; color: var(--text-muted); text-transform: none; letter-spacing: 0; font-family: var(--font-body); }
+  `,
   template: `
     @if (req(); as r) {
       <div class="modal" (mousedown)="onBackdrop($event)">
@@ -46,8 +52,22 @@ const PERM_LABELS: Record<string, string> = {
                 }
               </select>
             </label>
+            @if (bots().length) {
+              <label class="full">As
+                <span class="bot-sel">
+                  @if (bot(); as b) { <dash-bot-avatar [bot]="b" [size]="22" /> }
+                  <select (change)="pickBot($any($event.target).value)" aria-label="Bot">
+                    <option value="" [selected]="!botId()">No bot</option>
+                    @for (b of bots(); track b.id) { <option [value]="b.id" [selected]="b.id === botId()">{{ b.name }}</option> }
+                  </select>
+                  @if (bot(); as b) { <span class="bot-llm" title="Set on the bot">{{ botSummary(b) }}</span> }
+                </span>
+              </label>
+            }
+            @if (!bot()) {
             <dash-agent-fields [(agent)]="agent" [(modelId)]="model" [(effort)]="effort" [(touched)]="touched" />
-            @if (agent() === 'claude') {
+            }
+            @if (agent() === 'claude' && !bot()) {
             <label>Permissions
               <select (change)="perm.set($any($event.target).value)" [disabled]="planMode()">
                 @for (p of permModes(); track p) { <option [value]="p" [selected]="p === perm()">{{ permLabel(p) }}</option> }
@@ -59,9 +79,11 @@ const PERM_LABELS: Record<string, string> = {
                 <input type="number" min="0.5" max="100" step="0.5" [value]="budget()" (input)="budget.set(+$any($event.target).value)">
               </label>
             }
+            @if (!bot()) {
             <label class="chk full" title="Claude can read and answer but not change anything. You can switch it off from the run page later.">
               <input type="checkbox" [checked]="planMode()" (change)="planMode.set($any($event.target).checked)"> Plan mode (read-only) — switch off later from the run if it needs to make changes
             </label>
+            }
             @if (!hasAutoOption()) {
               <label class="chk full" title="Nobody answers its questions: it makes the call it would recommend and records it on the ticket or PR, and marks what needs a person with a hold label instead of stopping to ask.">
                 <input type="checkbox" [checked]="autonomous()" (change)="autonomous.set($any($event.target).checked)"> Autonomous (no questions)
@@ -124,6 +146,10 @@ export class LaunchDialogComponent {
   readonly docSources = computed(() => this.data.docSites().filter((s) => s.searchable));
   readonly useDocs = signal<ReadonlySet<string>>(new Set());
   readonly prompt = signal('');
+  /** Run it as this bot: its instructions, memory, LLM, effort and access (the server fills them in). */
+  readonly botId = signal('');
+  readonly bots = computed<BotView[]>(() => (this.data.bots() || []).filter((b) => !b.problem));
+  readonly bot = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
   readonly touched = signal(false);
   readonly error = signal('');
   readonly busy = signal(false);
@@ -167,6 +193,8 @@ export class LaunchDialogComponent {
       this.useDocs.set(new Set(r.docSources || []));
       if (!this.data.docSites().length) this.data.loadDocs();
       this.prompt.set(r.prompt || '');
+      this.botId.set('');
+      if (this.data.bots() === null) this.data.loadBots();
       this.touched.set(false);
       this.error.set('');
       this.busy.set(false);
@@ -180,6 +208,13 @@ export class LaunchDialogComponent {
     }
   }
 
+  botSummary(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
+  /** A bot's workspace, when it has one, replaces the picked one (still changeable). */
+  pickBot(id: string): void {
+    this.botId.set(id);
+    const w = this.bot()?.workspace;
+    if (w) this.ws.set(w);
+  }
   permLabel(p: string): string { return PERM_LABELS[p] || p; }
   setArg(name: string, v: string): void { this.args.set({ ...this.args(), [name]: v }); }
   setOpt(name: string, on: boolean): void { this.opts.set({ ...this.opts(), [name]: on }); }
@@ -202,10 +237,16 @@ export class LaunchDialogComponent {
       trigger: r.trigger,
       attachments: this.att()?.ids() || [],
     };
+    // As a bot: the server takes the LLM, effort and access from it.
+    const bot = this.bot();
+    if (bot) {
+      body.botId = bot.id;
+      for (const k of ['agent', 'model', 'effort', 'permissionMode', 'planMode'] as const) delete body[k];
+    }
     if (this.autonomous() && !this.hasAutoOption()) body.autonomous = true;
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));
     if (docs.length) { body.docSources = docs; if (r.docPage && docs.length === 1) body.docPage = r.docPage; }
-    if (this.capOn() && this.agent() === 'claude') body.budgetUsd = Number(this.budget()) || 5;
+    if (this.capOn() && this.agent() === 'claude' && !bot) body.budgetUsd = Number(this.budget()) || 5;
     if (this.att()?.uploading()) { this.error.set('Wait for the files to finish uploading.'); return; }
     if (p) {
       body.presetId = p.id;

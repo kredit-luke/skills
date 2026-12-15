@@ -13,15 +13,16 @@ export const routineOf = (r: { trigger?: string | null }): string | null => {
 export const MANUAL_RUNS = '_manual';
 /**
  * The Activity page's History filters. `routine`: a routine's id (only its runs), MANUAL_RUNS (no
- * routine's runs) or empty (all). `autonomous`: only autonomous runs (RunMeta.autonomous). `q`: every whitespace-separated term must appear in the run's
+ * routine's runs) or empty (all). `bot`: a bot's id (only its runs: messages and schedules). `autonomous`: only autonomous runs (RunMeta.autonomous). `q`: every whitespace-separated term must appear in the run's
  * title or ticket, case-insensitively.
  */
-export const filterRuns = <T extends { trigger?: string | null; label?: string | null; implementingTicket?: string | null; autonomous?: boolean }>(
-  runs: T[], { routine = '', q = '', autonomous = false }: { routine?: string; q?: string; autonomous?: boolean },
+export const filterRuns = <T extends { trigger?: string | null; botId?: string | null; label?: string | null; implementingTicket?: string | null; autonomous?: boolean }>(
+  runs: T[], { routine = '', bot = '', q = '', autonomous = false }: { routine?: string; bot?: string; q?: string; autonomous?: boolean },
 ): T[] => {
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   return runs.filter((r) => {
     if (autonomous && !r.autonomous) return false;
+    if (bot && r.botId !== bot) return false;
     const from = routineOf(r);
     if (routine === MANUAL_RUNS ? from : routine && from !== routine) return false;
     if (!terms.length) return true;
