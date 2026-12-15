@@ -84,9 +84,9 @@ const parse = (s: string | null | undefined) => {
           <!-- Channels: who did the work. All, Me (runs no bot did), then each bot; picking one scopes History (?bot=). -->
           <div class="panel channels">
             <div class="panel-h"><h2>Channels</h2></div>
-            <div class="ch-list" role="list" aria-label="Show the runs of">
+            <div class="ch-list" role="group" aria-label="Show the runs of">
               @for (c of channels(); track c.id) {
-                <button type="button" class="ch" role="listitem" [class.on]="c.id === bot()" [attr.aria-current]="c.id === bot() ? 'true' : null"
+                <button type="button" class="ch" [class.on]="c.id === bot()" [attr.aria-pressed]="c.id === bot()"
                   [style.--bot]="c.bot?.color || null" (click)="setBot(c.id)" [title]="c.id === me ? 'Runs no bot did' : c.id ? 'Runs of ' + c.name : 'Every run'">
                   @if (c.bot) { <dash-bot-avatar [bot]="c.bot" [size]="22" /> } @else { <span class="ch-ic">{{ c.id ? 'Me' : 'All' }}</span> }
                   <span class="ch-n">{{ c.name }}</span>
@@ -286,6 +286,8 @@ export class RunsComponent {
   /** The Channels panel: when there are bots, and not while a run's questions have the column. */
   readonly showChannels = computed(() => !!(this.data.bots() || []).length && !this.dock.host());
   readonly channels = computed(() => channelsFor(this.data.activityRuns(), this.data.bots() || [], (r) => this.data.needsAnswer(r)));
+  /** The ?bot= filter is one of the Channels rows (not a deleted bot's id): then it needs no chip of its own. */
+  readonly channelShown = computed(() => this.showChannels() && this.channels().some((c) => c.id === this.bot()));
   /** The bot whose channel is open, for its header. */
   readonly channelBot = computed(() => (this.data.bots() || []).find((b) => b.id === this.bot()) || null);
   readonly botOptions = computed(() => {
@@ -304,7 +306,7 @@ export class RunsComponent {
     if (r) out.push({ key: 'routine', label: r === MANUAL_RUNS ? 'Started by you' : 'Routine: ' + (this.routineOptions().find((o) => o.id === r)?.label || r) });
     const b = this.botOptions().find((o) => o.id === this.bot());
     // With the Channels panel showing, the picked channel is the bot filter: no chip for it.
-    if (b && !this.showChannels()) out.push({ key: 'bot', label: b.name, color: b.color });
+    if (b && !this.channelShown()) out.push({ key: 'bot', label: b.name, color: b.color });
     if (this.autonomous()) out.push({ key: 'autonomous', label: 'Autonomous' });
     return out;
   });
