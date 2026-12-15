@@ -2475,7 +2475,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       const icon = bots.iconFile(botIcon[1]);
       if (!icon) return sendError(res, 404, "No icon");
       // An SVG can carry script: sandboxed, like run files (and it was sanitised when saved).
-      res.writeHead(200, { "Content-Type": icon.type, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox" });
+      res.writeHead(200, { "Content-Type": icon.type, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" });
       fs.createReadStream(icon.file).pipe(res);
       return;
     }

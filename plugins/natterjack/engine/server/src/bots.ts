@@ -33,27 +33,95 @@ const ICON_TYPES: Record<string, string> = { svg: "image/svg+xml", png: "image/p
 
 // ------------------------------------------------------------------ icons
 
+/** The drawing elements an icon may have (lowercase, no namespace prefix): anything else goes, with what's inside it. */
+const SVG_TAGS = new Set(["svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect", "defs", "use", "symbol", "title", "desc", "lineargradient", "radialgradient", "stop", "clippath", "mask", "text", "tspan"]);
+/** Elements whose text is kept (everything else's text is dropped). */
+const SVG_TEXT_TAGS = new Set(["title", "desc", "text", "tspan"]);
+/** Presentation and geometry attributes an icon may have (lowercase); anything else (on*, style, prefixed names) goes. */
+const SVG_ATTRS = new Set([
+  "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "d", "points", "transform", "id",
+  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+  "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "opacity", "clip-rule", "clip-path", "mask", "offset", "stop-color",
+  "stop-opacity", "gradientunits", "gradienttransform", "preserveaspectratio", "version", "font-size", "font-family", "font-weight",
+  "text-anchor", "dominant-baseline", "href", "xlink:href", "xmlns", "xmlns:xlink",
+]);
+const XMLNS: Record<string, string> = { xmlns: "http://www.w3.org/2000/svg", "xmlns:xlink": "http://www.w3.org/1999/xlink" };
+const SVG_TOKEN = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>|<\?[\s\S]*?\?>|<(\/?)([A-Za-z][\w:.-]*)((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+))?)*)\s*(\/?)>|([^<]+)|</g;
+const SVG_ATTR = /([^\s=>\/]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>"']+))?/g;
+/** SVG is case-sensitive: the camelCase names the lists hold in lowercase. */
+const SVG_CASE: Record<string, string> = {
+  lineargradient: "linearGradient", radialgradient: "radialGradient", clippath: "clipPath",
+  viewbox: "viewBox", preserveaspectratio: "preserveAspectRatio", gradientunits: "gradientUnits", gradienttransform: "gradientTransform",
+};
+const svgCase = (name: string) => SVG_CASE[name] || name;
+
+/** An attribute's value if it may stay: links and url() only to the icon's own elements (#id), the two namespaces as they are. */
+function svgAttrValue(name: string, raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const v = raw.replace(/^["']|["']$/g, "").replace(/&quot;/g, '"');
+  if (name in XMLNS) return v === XMLNS[name] ? v : null;
+  if (name === "href" || name === "xlink:href") return /^#[\w.-]+$/.test(v) ? v : null;
+  // url(#id) only (fill, clip-path, mask…); no other url(), no script, no entities that could hide one.
+  if (/url\s*\(/i.test(v) && !/^url\(\s*#[\w.-]+\s*\)$/.test(v.trim())) return null;
+  if (/javascript:|[<>&]|expression\s*\(/i.test(v)) return null;
+  return v;
+}
+
 /**
- * An SVG with what could run or load something taken out: scripts, foreign objects and embeds,
- * event handlers, and links that aren't to its own elements (#id). The page shows icons in an
- * <img> (where nothing runs anyway) and serves them sandboxed; this keeps the file itself inert.
- * Throws when it isn't an SVG.
+ * An SVG cut down to a list of drawing elements and attributes: anything not on it goes, so
+ * scripts, styles, foreign content, event handlers, outside links and url()s, and anything
+ * namespace-prefixed (`s:style`, `q:href`) can't survive. The page shows icons in an <img>
+ * (where nothing runs) and serves them with a CSP that loads nothing; this keeps the file inert
+ * too. Throws when it isn't an SVG.
  */
 export function sanitizeSvg(text: string): string {
-  let s = String(text || "").replace(/^﻿/, "");
-  const start = s.search(/<svg[\s>]/i);
-  const end = s.toLowerCase().lastIndexOf("</svg>");
-  if (start < 0 || end < start) throw new Error("That isn't an SVG.");
-  s = s.slice(start, end + 6);
-  s = s.replace(/<!--[\s\S]*?-->/g, "");
-  for (const tag of ["script", "foreignObject", "iframe", "embed", "object", "style", "audio", "video", "animate", "set", "handler", "listener"]) {
-    s = s.replace(new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, "gi"), "").replace(new RegExp(`<${tag}\\b[^>]*\\/?>`, "gi"), "");
+  const src = String(text || "").replace(/^﻿/, "");
+  let out = "";
+  const stack: { tag: string; keep: boolean }[] = [];
+  let sawRoot = false;
+  SVG_TOKEN.lastIndex = 0;
+  for (let m = SVG_TOKEN.exec(src); m; m = SVG_TOKEN.exec(src)) {
+    const [, closing, rawTag, rawAttrs, selfClosing, textPart] = m;
+    const inKept = stack.every((s) => s.keep);
+    if (textPart !== undefined) {
+      const parent = stack[stack.length - 1];
+      if (inKept && parent && SVG_TEXT_TAGS.has(parent.tag)) out += textPart.replace(/&(?!(amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);)/gi, "&amp;");
+      continue;
+    }
+    if (!rawTag) continue; // comments, CDATA, doctype, processing instructions, a stray "<"
+    const tag = rawTag.toLowerCase();
+    if (closing) {
+      // Close up to the matching open element (an unbalanced close is ignored).
+      const i = stack.map((s) => s.tag).lastIndexOf(tag);
+      if (i < 0) continue;
+      while (stack.length > i) {
+        const s = stack.pop()!;
+        if (s.keep && stack.every((x) => x.keep)) out += `</${svgCase(s.tag)}>`;
+      }
+      if (!stack.length && sawRoot) break;
+      continue;
+    }
+    if (!sawRoot && tag !== "svg") continue; // anything before the root
+    const keep = inKept && SVG_TAGS.has(tag);
+    if (tag === "svg" && !sawRoot) sawRoot = true;
+    if (keep) {
+      const attrs: string[] = [];
+      SVG_ATTR.lastIndex = 0;
+      for (let a = SVG_ATTR.exec(rawAttrs || ""); a; a = SVG_ATTR.exec(rawAttrs || "")) {
+        const name = a[1].toLowerCase();
+        if (!SVG_ATTRS.has(name)) continue;
+        const value = svgAttrValue(name, a[2]);
+        if (value !== null) attrs.push(`${svgCase(name)}="${value.replace(/"/g, "&quot;")}"`);
+      }
+      out += `<${svgCase(tag)}${attrs.length ? " " + attrs.join(" ") : ""}${selfClosing ? "/" : ""}>`;
+    }
+    if (!selfClosing) stack.push({ tag, keep });
+    else if (!stack.length) break;
   }
-  s = s.replace(/\s(on[a-z]+)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-  // href / xlink:href only to its own elements.
-  s = s.replace(/\s((?:xlink:)?href)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, (m, _k, v) => (/^["']?#/.test(v) ? m : ""));
-  s = s.replace(/javascript:/gi, "").replace(/url\(\s*["']?(?!#)[^)]*\)/gi, "none");
-  return s;
+  if (!sawRoot || !out.startsWith("<svg")) throw new Error("That isn't an SVG.");
+  // An unclosed root (a cut-off file): close what's open.
+  while (stack.length) { const s = stack.pop()!; if (s.keep && stack.every((x) => x.keep)) out += `</${svgCase(s.tag)}>`; }
+  return out;
 }
 
 /** The kind of image `data` is (by its bytes, not its name), or null when it isn't one an icon can be. */

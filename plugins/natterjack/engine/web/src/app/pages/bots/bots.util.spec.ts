@@ -12,7 +12,7 @@ describe('bots.util', () => {
       agent: 'codex', model: 'gpt-6.1', effort: 'none', workspace: 'docs', permissionMode: 'acceptEdits',
     });
     // Claude, the robot icon and an empty description are the defaults: not sent.
-    expect(botDraftToInput({ ...blankBot(), name: ' Mine ', instructions: 'x', description: ' ' })).toEqual({ name: 'Mine', color: '#6366f1', instructions: 'x', permissionMode: 'auto' });
+    expect(botDraftToInput({ ...blankBot(), name: ' Mine ', instructions: 'x', description: ' ' })).toEqual({ name: 'Mine', color: '#6366f1', instructions: 'x', agent: 'claude', permissionMode: 'auto' });
   });
 
   it('read-only is plan mode, not a permission mode', () => {
@@ -21,6 +21,8 @@ describe('bots.util', () => {
     const out = botDraftToInput(d);
     expect(out.planMode).toBe(true);
     expect(out.permissionMode).toBeUndefined();
+    // A bot saved with permissionMode 'plan' (by hand or by an older form) is read-only too.
+    expect(botDraftFrom(view({ permissionMode: 'plan' })).access).toBe('plan');
   });
 
   it('says what a bot runs on, and how much it remembers', () => {

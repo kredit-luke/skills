@@ -272,6 +272,8 @@ export class BotsComponent implements OnInit, OnDestroy {
     this.error.set('');
     try {
       const res = await this.api.post<{ svg: string }>('/api/bots/icon-generate', { name: d.name, description: d.description, instructions: d.instructions });
+      // The form was closed or switched to another bot while Claude drew: this icon isn't for it.
+      if (this.draft() !== d) return;
       const blob = new Blob([res.svg], { type: 'image/svg+xml' });
       this.setPending({ blob, url: URL.createObjectURL(blob) });
     } catch (e) {
@@ -287,18 +289,22 @@ export class BotsComponent implements OnInit, OnDestroy {
     d.agent = this.agent();
     d.model = this.model();
     d.effort = this.effort();
+    // What to do with the icon is read now: the form can change while the requests are out.
+    const p = this.pending();
+    const removeImage = this.removeImage();
+    const isNew = !d.id;
     this.error.set('');
     this.saving.set(true);
     try {
       const res = await this.api.post<BotsResponse & { bot: { id: string } }>('/api/bots', { bot: botDraftToInput(d) });
+      // From here on the draft is that bot: a retry after a failed icon upload saves it, not a second new one.
+      d.id = res.bot.id;
       this.data.applyBots(res);
-      const id = res.bot.id;
       // The icon goes once the bot exists (a new one has no folder before).
-      const p = this.pending();
-      if (p) this.data.applyBots(await this.api.upload<BotsResponse>(`/api/bots/${id}/icon`, p.blob));
-      else if (this.removeImage()) this.data.applyBots(await this.api.post<BotsResponse>(`/api/bots/${id}/icon-remove`));
-      this.toast.show(d.id ? 'Bot saved' : `Created ${d.name.trim()}`);
-      this.cancel();
+      if (p) this.data.applyBots(await this.api.upload<BotsResponse>(`/api/bots/${d.id}/icon`, p.blob));
+      else if (removeImage) this.data.applyBots(await this.api.post<BotsResponse>(`/api/bots/${d.id}/icon-remove`));
+      this.toast.show(isNew ? `Created ${d.name.trim()}` : 'Bot saved');
+      if (this.draft() === d) this.cancel();
     } catch (e) {
       this.error.set((e as Error).message);
     } finally {

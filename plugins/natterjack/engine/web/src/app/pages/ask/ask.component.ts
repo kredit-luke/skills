@@ -49,7 +49,7 @@ function readDocsPref(): string[] {
               <label class="bot-pick">As
                 <span class="bot-sel">
                   @if (bot(); as b) { <dash-bot-avatar [bot]="b" [size]="22" /> }
-                  <select (change)="pickBot($any($event.target).value)" aria-label="Bot">
+                  <select (change)="onPickBot($any($event.target).value)" aria-label="Bot">
                     <option value="" [selected]="!botId()">No bot</option>
                     @for (b of bots(); track b.id) { <option [value]="b.id" [selected]="b.id === botId()">{{ b.name }}</option> }
                   </select>
@@ -155,11 +155,18 @@ export class AskComponent implements OnInit {
     this.botId.set(id);
     const b = this.bots().find((x) => x.id === id);
     if (!b) return;
-    if (b.agent) this.agent.set(b.agent as AgentId);
+    // A bot with no agent runs on the deck's default agent, as the server does: not the one picked last.
+    this.agent.set((b.agent || (this.data.deck()?.defaults as { agent?: AgentId } | undefined)?.agent || 'claude') as AgentId);
     this.model.set(b.model || '');
     this.effort.set(b.effort || '');
-    this.planMode.set(!!b.planMode);
-    if (b.workspace) this.ws.set(b.workspace);
+    this.planMode.set(isReadOnly(b));
+    this.ws.set(b.workspace || 'main');
+  }
+
+  /** The bot picker, kept in the URL (?bot=) so a reload or a search keeps it. */
+  onPickBot(id: string): void {
+    this.pickBot(id);
+    void this.router.navigate([], { queryParams: { bot: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
   onInput(v: string): void {
@@ -176,7 +183,7 @@ export class AskComponent implements OnInit {
   private async runSearch(): Promise<void> {
     const q = this.q().trim();
     const seq = ++this.seq;
-    this.router.navigate([], { queryParams: { q: q || null }, replaceUrl: true });
+    this.router.navigate([], { queryParams: { q: q || null }, queryParamsHandling: 'merge', replaceUrl: true });
     if (!q) { this.search.set(null); return; }
     try {
       const d = await this.api.get<SearchResponse>('/api/search?limit=12&q=' + encodeURIComponent(q));
@@ -193,7 +200,7 @@ export class AskComponent implements OnInit {
     if (att?.uploading()) { this.error.set('Wait for the files to finish uploading.'); return; }
     // No budgetUsd: the server applies a cap only when it's turned on in Settings.
     const bot = this.bot();
-    const body: LaunchRequest = { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: bot?.permissionMode || 'auto', trigger: bot ? 'bot' : 'ask', attachments: att?.ids() || [] };
+    const body: LaunchRequest = { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: bot?.permissionMode && bot.permissionMode !== 'plan' ? bot.permissionMode : 'auto', trigger: bot ? 'bot' : 'ask', attachments: att?.ids() || [] };
     if (bot) body.botId = bot.id;
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));
     if (docs.length) body.docSources = docs;
@@ -210,4 +217,9 @@ export class AskComponent implements OnInit {
       this.busy.set(false);
     }
   }
+}
+
+/** A bot is read-only when it has plan mode on, or was saved with permissionMode 'plan'. */
+function isReadOnly(b: BotView): boolean {
+  return !!b.planMode || b.permissionMode === 'plan';
 }

@@ -113,17 +113,29 @@ test("botPrompt: the bot's name, instructions and memory file, and how to add a 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
 test("sanitizeSvg: keeps the drawing, takes out what could run or load something", () => {
-  const evil = `<?xml version="1.0"?><!-- hi --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" onload="alert(1)">
+  const evil = `<?xml version="1.0"?><!-- hi --><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" onload="alert(1)">
     <script>alert(2)</script><style>@import url(https://x.test/a.css)</style>
     <foreignObject><div>x</div></foreignObject>
-    <a href="javascript:alert(3)"><path d="M1 1h4" onclick='go()' stroke="#fff"/></a>
-    <use href="#p"/><image xlink:href="https://x.test/t.png"/><rect fill="url(https://x.test/f)" width="2" height="2"/>
-  </svg>trailing`;
+    <a href="javascript:alert(3)"><circle r="9"/></a>
+    <path d="M1 1h4" onclick='go()' stroke="#fff" style="fill:url(https://x.test/s)"/>
+    <s:style xmlns:s="http://www.w3.org/2000/svg">@import url(https://x.test/ns.css)</s:style>
+    <use href="#p"/><use q:href="https://x.test/q" xmlns:q="http://www.w3.org/1999/xlink"/><use xlink:href="https://x.test/x"/>
+    <image xlink:href="https://x.test/t.png"/><rect fill="url(https://x.test/f)" width="2" height="2"/><rect fill="url(#grad)" width="3" height="3"/>
+    <linearGradient id="grad"><stop offset="0" stop-color="#fff"/></linearGradient>
+    <title>Icon &amp; more</title>
+  </svg>trailing<script>alert(4)</script>`;
   const out = sanitizeSvg(evil);
-  assert.ok(out.startsWith("<svg") && out.endsWith("</svg>"));
-  for (const bad of ["<script", "alert(2)", "<style", "@import", "foreignObject", "onload", "onclick", "javascript:", "x.test", "<!--", "trailing", "<?xml"]) assert.ok(!out.includes(bad), bad);
-  for (const good of ['d="M1 1h4"', 'stroke="#fff"', 'href="#p"', 'viewBox="0 0 24 24"']) assert.ok(out.includes(good), good);
+  assert.ok(out.startsWith("<svg") && out.endsWith("</svg>"), out);
+  for (const bad of ["<script", "alert", "<style", "s:style", "@import", "foreignObject", "onload", "onclick", "javascript:", "x.test", "<!--", "trailing", "<?xml", "<a", "<image", "q:href", "style="]) {
+    assert.ok(!out.includes(bad), `${bad} in ${out}`);
+  }
+  for (const good of ['d="M1 1h4"', 'stroke="#fff"', 'href="#p"', 'viewBox="0 0 24 24"', 'fill="url(#grad)"', "<linearGradient", "</linearGradient>", 'stop-color="#fff"', "<title>Icon &amp; more</title>", 'xmlns="http://www.w3.org/2000/svg"']) {
+    assert.ok(out.includes(good), `${good} missing from ${out}`);
+  }
+  // A link to an outside rect is dropped, the rect itself stays (it draws nothing harmful).
+  assert.match(out, /<rect width="2" height="2"\/>/);
   assert.throws(() => sanitizeSvg("<html>nope</html>"), /isn't an SVG/);
+  assert.throws(() => sanitizeSvg("<s:svg xmlns:s='http://www.w3.org/2000/svg'></s:svg>"), /isn't an SVG/);
 });
 
 test("iconKind reads the bytes, not the name; svgFromAnswer finds the SVG in Claude's answer", () => {

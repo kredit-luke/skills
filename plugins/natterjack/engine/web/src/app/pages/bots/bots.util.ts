@@ -37,7 +37,7 @@ export function botDraftFrom(b: BotView): BotDraft {
     model: b.model || '',
     effort: b.effort || '',
     workspace: b.workspace || '',
-    access: b.planMode ? 'plan' : b.permissionMode === 'acceptEdits' ? 'acceptEdits' : 'auto',
+    access: b.planMode || b.permissionMode === 'plan' ? 'plan' : b.permissionMode === 'acceptEdits' ? 'acceptEdits' : 'auto',
     instructions: b.instructions,
   };
 }
@@ -48,7 +48,7 @@ export function botDraftToInput(d: BotDraft): BotInput {
   if (d.id) out.id = d.id;
   if (d.description.trim()) out.description = d.description.trim();
   if (d.icon && d.icon !== 'bot') out.icon = d.icon;
-  if (d.agent !== 'claude') out.agent = d.agent;
+  out.agent = d.agent;
   if (d.model) out.model = d.model;
   if (d.effort) out.effort = d.effort as Effort;
   if (d.workspace) out.workspace = d.workspace;
