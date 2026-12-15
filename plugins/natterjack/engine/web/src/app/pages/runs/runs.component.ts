@@ -1,15 +1,19 @@
 import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { RunMeta } from '../../../../../shared/api';
+import type { BotView, RoutineView, RunMeta } from '../../../../../shared/api';
+import { agentLabel } from '../../core/agents';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
 import { LaunchService } from '../../core/launch.service';
 import { SmallScreenService } from '../../core/small-screen';
-import { dur, lsGet, lsSet, pct } from '../../core/util';
+import { dur, lsGet, lsSet, pct, relTime } from '../../core/util';
+import { BotAvatarComponent } from '../../shared/bot-avatar.component';
+import { channelsFor, nextScheduleOf } from '../../shared/channels';
+import { botReadOnly, llmSummary } from '../bots/bots.util';
 import { PageHeaderComponent } from '../../shared/page-header.component';
 import { RunRowComponent } from '../../shared/run-row.component';
-import { filterRuns, MANUAL_RUNS, routineOf, toReview, unrated, watching } from '../../shared/run-status';
+import { filterRuns, MANUAL_RUNS, NO_BOT, routineOf, toReview, unrated, watching } from '../../shared/run-status';
 import { QuestionDock } from './question-dock';
 import { RunDetailComponent } from './run-detail.component';
 import { RunQuestionsComponent } from './run-questions.component';
@@ -57,7 +61,7 @@ const parse = (s: string | null | undefined) => {
 
 @Component({
   selector: 'dash-runs',
-  imports: [RouterLink, PageHeaderComponent, RunRowComponent, RunDetailComponent, RunQuestionsComponent, TerminalSessionsComponent],
+  imports: [RouterLink, PageHeaderComponent, BotAvatarComponent, RunRowComponent, RunDetailComponent, RunQuestionsComponent, TerminalSessionsComponent],
   providers: [QuestionDock],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './runs.component.scss',
@@ -76,6 +80,37 @@ const parse = (s: string | null | undefined) => {
           </div>
         }
         @if (fromTerminal()) { <dash-terminal-sessions (closed)="fromTerminal.set(false)" /> }
+        @if (showChannels()) {
+          <!-- Channels: who did the work. All, Me (runs no bot did), then each bot; picking one scopes History (?bot=). -->
+          <div class="panel channels">
+            <div class="panel-h"><h2>Channels</h2></div>
+            <div class="ch-list" role="list" aria-label="Show the runs of">
+              @for (c of channels(); track c.id) {
+                <button type="button" class="ch" role="listitem" [class.on]="c.id === bot()" [attr.aria-current]="c.id === bot() ? 'true' : null"
+                  [style.--bot]="c.bot?.color || null" (click)="setBot(c.id)" [title]="c.id === me ? 'Runs no bot did' : c.id ? 'Runs of ' + c.name : 'Every run'">
+                  @if (c.bot) { <dash-bot-avatar [bot]="c.bot" [size]="22" /> } @else { <span class="ch-ic">{{ c.id ? 'Me' : 'All' }}</span> }
+                  <span class="ch-n">{{ c.name }}</span>
+                  @if (c.running) { <span class="ch-run" title="Working now"></span> }
+                  @if (c.waiting) { <span class="ch-wait" title="Waiting for your answer">{{ c.waiting }}</span> }
+                </button>
+              }
+            </div>
+            @if (channelBot(); as b) {
+              <div class="ch-head" [style.border-left-color]="b.color">
+                @if (b.description) { <div class="ch-desc">{{ b.description }}</div> }
+                <div class="ch-meta">{{ botLlm(b) }}</div>
+                <div class="ch-meta">
+                  @if (nextOf(b.id); as n) { Next: {{ n.label || n.id }} {{ rel(n.nextAt) }} } @else { No schedules yet }
+                </div>
+                <div class="ch-acts">
+                  <a class="btn sm primary" routerLink="/ask" [queryParams]="{ bot: b.id }" [class.disabled]="!!b.problem">Message</a>
+                  <a class="btn sm" routerLink="/loops" [queryParams]="{ bot: b.id }">Schedules</a>
+                  @if (b.source === 'personal') { <a class="btn sm ghost" routerLink="/bots" [queryParams]="{ edit: b.id }">Edit</a> }
+                </div>
+              </div>
+            }
+          </div>
+        }
         @let folded = !!dock.host() && !historyOpen();
         <div class="panel history" [class.folded]="folded">
           @if (dock.host()) {
@@ -110,7 +145,7 @@ const parse = (s: string | null | undefined) => {
                     }
                   </select>
                 </label>
-                @if (botOptions().length) {
+                @if (botOptions().length && !showChannels()) {
                   <label>Bot
                     <select (change)="setBot($any($event.target).value)">
                       <option value="" [selected]="!bot()">Any</option>
@@ -247,11 +282,17 @@ export class RunsComponent {
   readonly routine = computed(() => this.query().get('routine') ?? lsGet(ROUTINE_KEY, ''));
   /** ?bot=<id> (a bot card's History): only that bot's runs, its messages and its schedules. */
   readonly bot = computed(() => this.query().get('bot') || '');
+  readonly me = NO_BOT;
+  /** The Channels panel: when there are bots, and not while a run's questions have the column. */
+  readonly showChannels = computed(() => !!(this.data.bots() || []).length && !this.dock.host());
+  readonly channels = computed(() => channelsFor(this.data.activityRuns(), this.data.bots() || [], (r) => this.data.needsAnswer(r)));
+  /** The bot whose channel is open, for its header. */
+  readonly channelBot = computed(() => (this.data.bots() || []).find((b) => b.id === this.bot()) || null);
   readonly botOptions = computed(() => {
     const list = (this.data.bots() || []).map((b) => ({ id: b.id, name: b.name, color: b.color }));
     // The filter in the URL always has an option, even for a deleted bot.
     const id = this.bot();
-    if (id && !list.some((b) => b.id === id)) list.push({ id, name: id, color: '' });
+    if (id && !list.some((b) => b.id === id)) list.push({ id, name: id === NO_BOT ? 'Not a bot' : id, color: '' });
     return list;
   });
   /** The Filters panel (Started by, Bot, Autonomous) is open. */
@@ -262,7 +303,8 @@ export class RunsComponent {
     const r = this.routine();
     if (r) out.push({ key: 'routine', label: r === MANUAL_RUNS ? 'Started by you' : 'Routine: ' + (this.routineOptions().find((o) => o.id === r)?.label || r) });
     const b = this.botOptions().find((o) => o.id === this.bot());
-    if (b) out.push({ key: 'bot', label: b.name, color: b.color });
+    // With the Channels panel showing, the picked channel is the bot filter: no chip for it.
+    if (b && !this.showChannels()) out.push({ key: 'bot', label: b.name, color: b.color });
     if (this.autonomous()) out.push({ key: 'autonomous', label: 'Autonomous' });
     return out;
   });
@@ -397,6 +439,10 @@ export class RunsComponent {
     lsSet(ROUTINE_KEY, id);
     this.router.navigate([], { relativeTo: this.route, queryParams: { routine: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
+
+  rel(t: string | null | undefined): string { return relTime(t); }
+  botLlm(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
+  nextOf(id: string): RoutineView | null { return nextScheduleOf(id, this.data.routines() || []); }
 
   setBot(id: string): void {
     this.router.navigate([], { relativeTo: this.route, queryParams: { bot: id || null }, queryParamsHandling: 'merge', replaceUrl: true });

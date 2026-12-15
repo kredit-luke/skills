@@ -11,9 +11,11 @@ export const routineOf = (r: { trigger?: string | null }): string | null => {
 };
 /** The Activity page's "Started by" value for runs no routine started (routine ids never start with `_`). */
 export const MANUAL_RUNS = '_manual';
+/** The Activity page's "Me" channel (?bot=_me): runs no bot did. Bot ids never start with `_`. */
+export const NO_BOT = '_me';
 /**
  * The Activity page's History filters. `routine`: a routine's id (only its runs), MANUAL_RUNS (no
- * routine's runs) or empty (all). `bot`: a bot's id (only its runs: messages and schedules). `autonomous`: only autonomous runs (RunMeta.autonomous). `q`: every whitespace-separated term must appear in the run's
+ * routine's runs) or empty (all). `bot`: a bot's id (only its runs: messages and schedules) or NO_BOT (runs no bot did). `autonomous`: only autonomous runs (RunMeta.autonomous). `q`: every whitespace-separated term must appear in the run's
  * title or ticket, case-insensitively.
  */
 export const filterRuns = <T extends { trigger?: string | null; botId?: string | null; label?: string | null; implementingTicket?: string | null; autonomous?: boolean }>(
@@ -22,7 +24,7 @@ export const filterRuns = <T extends { trigger?: string | null; botId?: string |
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   return runs.filter((r) => {
     if (autonomous && !r.autonomous) return false;
-    if (bot && r.botId !== bot) return false;
+    if (bot === NO_BOT ? r.botId : bot && r.botId !== bot) return false;
     const from = routineOf(r);
     if (routine === MANUAL_RUNS ? from : routine && from !== routine) return false;
     if (!terms.length) return true;
