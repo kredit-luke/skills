@@ -125,7 +125,8 @@ interface PendingIcon { blob: Blob; url: string }
             @if (b.problem) { <div class="h bad">Can't run: {{ b.problem }}</div> }
             <div class="acts">
               <a class="btn sm primary" routerLink="/ask" [queryParams]="{ bot: b.id }" [class.disabled]="!!b.problem">Message</a>
-              <a class="btn sm" routerLink="/loops" title="Its schedules are routines">Schedules</a>
+              <a class="btn sm" routerLink="/loops" [queryParams]="{ bot: b.id }" title="Its schedules (routines run by this bot)">Schedules</a>
+              <a class="btn sm" routerLink="/runs" [queryParams]="{ bot: b.id, status: '' }" title="Everything it has done: your messages and its scheduled runs">History</a>
               @if (b.source === 'personal') { <button class="btn sm ghost" (click)="edit(b)">Edit</button> }
               @if (b.memoryBytes) { <button class="btn sm ghost" (click)="clearMemory(b)" [disabled]="busy() === b.id">Clear memory</button> }
               @if (b.source === 'personal') { <button class="btn sm ghost danger" (click)="remove(b)" [disabled]="busy() === b.id">Delete</button> }

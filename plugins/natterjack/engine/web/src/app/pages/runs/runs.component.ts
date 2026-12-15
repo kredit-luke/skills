@@ -115,10 +115,13 @@ const parse = (s: string | null | undefined) => {
                 </optgroup>
               }
             </select>
+            @if (botFilter(); as b) {
+              <button type="button" class="chip on" (click)="clearBot()" [title]="'Only the runs of ' + b.name + ': click to show all'">{{ b.name }} ×</button>
+            }
           </div>
           <div class="panel-b runs-list">
             @for (r of list(); track r.id) { <dash-run-row [run]="r" [selected]="r.id === selectedId()" [keepQuery]="true" /> }
-            @empty { <div class="empty">{{ q() || routine() || autonomous() ? 'No runs match.' : selected().size ? 'Nothing here right now.' : 'No runs yet.' }}</div> }
+            @empty { <div class="empty">{{ q() || routine() || bot() || autonomous() ? 'No runs match.' : selected().size ? 'Nothing here right now.' : 'No runs yet.' }}</div> }
           </div>
           }
         </div>
@@ -215,6 +218,9 @@ export class RunsComponent {
   private readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
   readonly manual = MANUAL_RUNS;
   readonly routine = computed(() => this.query().get('routine') ?? lsGet(ROUTINE_KEY, ''));
+  /** ?bot=<id> (a bot card's History): only that bot's runs, its messages and its schedules. */
+  readonly bot = computed(() => this.query().get('bot') || '');
+  readonly botFilter = computed(() => { const id = this.bot(); return id ? (this.data.bots() || []).find((b) => b.id === id) || { name: id } : null; });
   /** The title search (?q=). Set straight away on typing; the URL follows. */
   readonly q = signal(this.route.snapshot.queryParamMap.get('q') || '');
   /** The routines to pick from: every one defined, plus any that only exist in the history. */
@@ -230,7 +236,7 @@ export class RunsComponent {
   /** The runs the status chips count and filter: narrowed by "Started by" and the search. */
   /** "Autonomous only" (?autonomous=1); without it in the URL, the last choice. */
   readonly autonomous = computed(() => (this.query().get('autonomous') ?? lsGet(AUTONOMOUS_KEY, '')) === '1');
-  private readonly scoped = computed(() => filterRuns(this.data.activityRuns(), { routine: this.routine(), q: this.q(), autonomous: this.autonomous() }));
+  private readonly scoped = computed(() => filterRuns(this.data.activityRuns(), { routine: this.routine(), bot: this.bot(), q: this.q(), autonomous: this.autonomous() }));
 
   readonly selectedId = computed(() => this.id() || null);
   readonly list = computed(() => {
@@ -345,6 +351,10 @@ export class RunsComponent {
   setRoutine(id: string): void {
     lsSet(ROUTINE_KEY, id);
     this.router.navigate([], { relativeTo: this.route, queryParams: { routine: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
+  }
+
+  clearBot(): void {
+    this.router.navigate([], { relativeTo: this.route, queryParams: { bot: null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
   setQuery(q: string): void {

@@ -1,9 +1,9 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal, linkedSignal, viewChild } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import type { AgentId, BotView, LaunchRequest, RunMeta, SearchResponse, SearchResult } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
-import { defaultsFor } from '../../core/agents';
+import { agentLabel, defaultsFor } from '../../core/agents';
 import { LaunchService } from '../../core/launch.service';
 import { markTerms } from '../../core/markdown';
 import { ToastService } from '../../core/toast.service';
@@ -15,6 +15,7 @@ import { AttachComponent } from '../../shared/attach.component';
 import { BotAvatarComponent } from '../../shared/bot-avatar.component';
 import { PageHeaderComponent } from '../../shared/page-header.component';
 import { RunRowComponent } from '../../shared/run-row.component';
+import { llmSummary } from '../bots/bots.util';
 
 const DOCS_PREF = 'dash.ask.docs';
 function readDocsPref(): string[] {
@@ -27,7 +28,7 @@ function readDocsPref(): string[] {
  */
 @Component({
   selector: 'dash-ask',
-  imports: [PageHeaderComponent, TrustedHtmlPipe, RunRowComponent, AttachComponent, SlashInputComponent, AgentFieldsComponent, BotAvatarComponent],
+  imports: [RouterLink, PageHeaderComponent, TrustedHtmlPipe, RunRowComponent, AttachComponent, SlashInputComponent, AgentFieldsComponent, BotAvatarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './ask.component.scss',
   template: `
@@ -56,11 +57,18 @@ function readDocsPref(): string[] {
                 </span>
               </label>
             }
-            <dash-agent-fields [(agent)]="agent" [(modelId)]="model" [(effort)]="effort" />
+            @if (bot(); as b) {
+              <!-- A bot brings its own LLM, effort and access: change them on the bot, not per message. -->
+              <span class="bot-llm" title="Set on the bot">{{ botSummary(b) }} · <a routerLink="/bots" [queryParams]="{ edit: b.id }">change</a></span>
+            } @else {
+              <dash-agent-fields [(agent)]="agent" [(modelId)]="model" [(effort)]="effort" />
+            }
             <label class="chk"><input type="checkbox" [checked]="useRefs()" (change)="useRefs.set($any($event.target).checked)"> Point it at the matches</label>
-            <label class="chk" title="The agent can read and answer but not change anything until this is off.">
-              <input type="checkbox" [checked]="planMode()" (change)="planMode.set($any($event.target).checked)"> Plan mode (read-only)
-            </label>
+            @if (!bot()) {
+              <label class="chk" title="The agent can read and answer but not change anything until this is off.">
+                <input type="checkbox" [checked]="planMode()" (change)="planMode.set($any($event.target).checked)"> Plan mode (read-only)
+              </label>
+            }
             @for (s of docSources(); track s.key) {
               <label class="chk" [title]="'The agent searches ' + s.name + ' through its connector and cites the pages it uses'">
                 <input type="checkbox" [checked]="useDocs().has(s.key)" (change)="toggleDocs(s.key, $any($event.target).checked)"> Use {{ s.name }}
@@ -87,9 +95,9 @@ function readDocsPref(): string[] {
         </div>
       </div>
       <div class="panel">
-        <div class="panel-h"><h2>Recent questions</h2></div>
+        <div class="panel-h"><h2>{{ bot() ? 'Your messages to ' + bot()!.name : 'Recent questions' }}</h2></div>
         <div class="panel-b">
-          @for (r of recentAsks(); track r.id) { <dash-run-row [run]="r" /> } @empty { <div class="empty">No questions asked yet.</div> }
+          @for (r of recentAsks(); track r.id) { <dash-run-row [run]="r" /> } @empty { <div class="empty">{{ bot() ? 'Nothing sent to ' + bot()!.name + ' yet.' : 'No questions asked yet.' }}</div> }
         </div>
       </div>
     </div>
@@ -124,7 +132,11 @@ export class AskComponent implements OnInit {
   readonly busy = signal(false);
   readonly error = signal('');
   readonly results = computed<SearchResult[]>(() => (this.search()?.results || []).filter((r) => r.ref).slice(0, 6));
-  readonly recentAsks = computed(() => this.data.runs().filter((r) => r.trigger === 'ask' || r.trigger === 'bot').slice(0, 12));
+  /** With a bot picked: every run of that bot (messages and its schedules); else the questions asked here. */
+  readonly recentAsks = computed(() => {
+    const id = this.botId();
+    return this.data.runs().filter((r) => (id ? r.botId === id : r.trigger === 'ask' || r.trigger === 'bot')).slice(0, 12);
+  });
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seq = 0;
   private readonly att = viewChild<AttachComponent>('att');
@@ -148,13 +160,16 @@ export class AskComponent implements OnInit {
     try { localStorage.setItem(DOCS_PREF, JSON.stringify([...s])); } catch { /* private window */ }
   }
 
+  botSummary(b: BotView): string { return llmSummary(b, agentLabel) + (isReadOnly(b) ? ' · read-only' : ''); }
+
   mark(s: string): string { return markTerms(s, this.search()?.terms); }
 
   /** Ask as a bot: its agent, model, effort and read-only setting fill the fields (still changeable). */
   pickBot(id: string): void {
     this.botId.set(id);
     const b = this.bots().find((x) => x.id === id);
-    if (!b) return;
+    // Back to no bot: Ask's own default, read-only.
+    if (!b) { this.planMode.set(true); return; }
     // A bot with no agent runs on the deck's default agent, as the server does: not the one picked last.
     this.agent.set((b.agent || (this.data.deck()?.defaults as { agent?: AgentId } | undefined)?.agent || 'claude') as AgentId);
     this.model.set(b.model || '');
@@ -200,8 +215,10 @@ export class AskComponent implements OnInit {
     if (att?.uploading()) { this.error.set('Wait for the files to finish uploading.'); return; }
     // No budgetUsd: the server applies a cap only when it's turned on in Settings.
     const bot = this.bot();
-    const body: LaunchRequest = { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: bot?.permissionMode && bot.permissionMode !== 'plan' ? bot.permissionMode : 'auto', trigger: bot ? 'bot' : 'ask', attachments: att?.ids() || [] };
-    if (bot) body.botId = bot.id;
+    // As a bot, only the workspace goes with the message: the server takes the LLM, effort and access from the bot.
+    const body: LaunchRequest = bot
+      ? { prompt, workspace: this.ws(), botId: bot.id, trigger: 'bot', attachments: att?.ids() || [] }
+      : { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: 'auto', trigger: 'ask', attachments: att?.ids() || [] };
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));
     if (docs.length) body.docSources = docs;
     this.busy.set(true);

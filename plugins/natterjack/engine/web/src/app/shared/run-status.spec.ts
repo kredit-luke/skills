@@ -114,6 +114,11 @@ describe('filterRuns', () => {
   it('a routine id keeps only that routine\'s runs', () => {
     expect(ids(filterRuns(runs, { routine: 'triage' }))).toEqual(['b']);
   });
+  it('a bot id keeps only that bot\'s runs: messages and scheduled ones', () => {
+    const withBots = [{ ...runs[0], botId: 'jira' }, { ...runs[1], botId: 'jira' }, runs[2], { ...runs[4], botId: 'other' }];
+    expect(ids(filterRuns(withBots, { bot: 'jira' }))).toEqual(['a', 'b']);
+    expect(ids(filterRuns(withBots, { bot: 'jira', routine: MANUAL_RUNS }))).toEqual(['a']);
+  });
   it('search matches the title or the ticket, case-insensitively, every term', () => {
     expect(ids(filterRuns(runs, { q: 'LOGIN' }))).toEqual(['a']);
     expect(ids(filterRuns(runs, { q: 'proj-42' }))).toEqual(['c']);
