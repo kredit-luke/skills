@@ -57,6 +57,11 @@ export function botDraftToInput(d: BotDraft): BotInput {
   return out;
 }
 
+/** A bot is read-only when it has plan mode on, or was saved with permissionMode 'plan'. */
+export function botReadOnly(b: Pick<BotView, 'planMode' | 'permissionMode'>): boolean {
+  return !!b.planMode || b.permissionMode === 'plan';
+}
+
 /** "Claude Code · sonnet · low", for a bot's card. */
 export function llmSummary(b: Pick<BotView, 'agent' | 'model' | 'effort'>, agentLabel: (id: AgentId) => string): string {
   return [agentLabel(b.agent || 'claude'), b.model ? b.model.replace(/^(local|team)\//, '') : 'default model', b.effort].filter(Boolean).join(' · ');

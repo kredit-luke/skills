@@ -1,21 +1,18 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal, linkedSignal, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { AgentId, BotView, LaunchRequest, RunMeta, SearchResponse, SearchResult } from '../../../../../shared/api';
+import type { AgentId, BotView, LaunchRequest, RunMeta, SearchResponse } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
 import { agentLabel, defaultsFor } from '../../core/agents';
 import { LaunchService } from '../../core/launch.service';
-import { markTerms } from '../../core/markdown';
 import { ToastService } from '../../core/toast.service';
-import { TrustedHtmlPipe } from '../../core/trusted-html.pipe';
 import { askPrompt } from '../../shared/ask-prompt';
 import { SlashInputComponent } from '../../shared/slash-input.component';
 import { AgentFieldsComponent } from '../../shared/agent-fields.component';
 import { AttachComponent } from '../../shared/attach.component';
 import { BotAvatarComponent } from '../../shared/bot-avatar.component';
 import { PageHeaderComponent } from '../../shared/page-header.component';
-import { RunRowComponent } from '../../shared/run-row.component';
-import { llmSummary } from '../bots/bots.util';
+import { botReadOnly, llmSummary } from '../bots/bots.util';
 
 const DOCS_PREF = 'dash.ask.docs';
 function readDocsPref(): string[] {
@@ -28,7 +25,7 @@ function readDocsPref(): string[] {
  */
 @Component({
   selector: 'dash-ask',
-  imports: [RouterLink, PageHeaderComponent, TrustedHtmlPipe, RunRowComponent, AttachComponent, SlashInputComponent, AgentFieldsComponent, BotAvatarComponent],
+  imports: [RouterLink, PageHeaderComponent, AttachComponent, SlashInputComponent, AgentFieldsComponent, BotAvatarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './ask.component.scss',
   template: `
@@ -80,25 +77,6 @@ function readDocsPref(): string[] {
           </div>
           <div class="hint">Enter to ask · Shift+Enter for a new line. {{ planMode() ? 'Read-only: the agent can look things up but not change anything until you turn plan mode off.' : 'Plan mode is off: this run can make changes right away.' }}</div>
         </form>
-
-        <div class="panel">
-          <div class="panel-h"><h2>Starting points</h2><span class="ty">{{ results().length ? 'Top matches from the local search (free, no agent)' : '' }}</span></div>
-          <div class="panel-b">
-            @for (r of results(); track r.id) {
-              <div class="sp-row">
-                <span [class]="'src src-' + r.source">{{ r.sourceLabel }}</span>
-                <div class="main"><div class="t" [innerHTML]="mark(r.title) | trustedHtml"></div>
-                  <div class="s" [innerHTML]="mark(r.section ? '§ ' + r.section : r.snippet) | trustedHtml"></div></div>
-              </div>
-            } @empty { <div class="empty">{{ q().trim() ? 'No matches; the agent will search on its own.' : 'Type a question to see which docs, skills and memories match.' }}</div> }
-          </div>
-        </div>
-      </div>
-      <div class="panel">
-        <div class="panel-h"><h2>{{ bot() ? 'Your messages to ' + bot()!.name : 'Recent questions' }}</h2></div>
-        <div class="panel-b">
-          @for (r of recentAsks(); track r.id) { <dash-run-row [run]="r" /> } @empty { <div class="empty">{{ bot() ? 'Nothing sent to ' + bot()!.name + ' yet.' : 'No questions asked yet.' }}</div> }
-        </div>
       </div>
     </div>
   `,
@@ -131,12 +109,6 @@ export class AskComponent implements OnInit {
   readonly search = signal<SearchResponse | null>(null);
   readonly busy = signal(false);
   readonly error = signal('');
-  readonly results = computed<SearchResult[]>(() => (this.search()?.results || []).filter((r) => r.ref).slice(0, 6));
-  /** With a bot picked: every run of that bot (messages and its schedules); else the questions asked here. */
-  readonly recentAsks = computed(() => {
-    const id = this.botId();
-    return this.data.runs().filter((r) => (id ? r.botId === id : r.trigger === 'ask' || r.trigger === 'bot')).slice(0, 12);
-  });
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seq = 0;
   private readonly att = viewChild<AttachComponent>('att');
@@ -160,9 +132,7 @@ export class AskComponent implements OnInit {
     try { localStorage.setItem(DOCS_PREF, JSON.stringify([...s])); } catch { /* private window */ }
   }
 
-  botSummary(b: BotView): string { return llmSummary(b, agentLabel) + (isReadOnly(b) ? ' · read-only' : ''); }
-
-  mark(s: string): string { return markTerms(s, this.search()?.terms); }
+  botSummary(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
 
   /** Ask as a bot: its agent, model, effort and read-only setting fill the fields (still changeable). */
   pickBot(id: string): void {
@@ -174,7 +144,7 @@ export class AskComponent implements OnInit {
     this.agent.set((b.agent || (this.data.deck()?.defaults as { agent?: AgentId } | undefined)?.agent || 'claude') as AgentId);
     this.model.set(b.model || '');
     this.effort.set(b.effort || '');
-    this.planMode.set(isReadOnly(b));
+    this.planMode.set(botReadOnly(b));
     this.ws.set(b.workspace || 'main');
   }
 
@@ -236,7 +206,3 @@ export class AskComponent implements OnInit {
   }
 }
 
-/** A bot is read-only when it has plan mode on, or was saved with permissionMode 'plan'. */
-function isReadOnly(b: BotView): boolean {
-  return !!b.planMode || b.permissionMode === 'plan';
-}
