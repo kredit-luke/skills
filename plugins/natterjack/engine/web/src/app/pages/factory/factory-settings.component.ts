@@ -25,7 +25,7 @@ const GATE_HELP: Record<FactoryGateId, string> = {
   imports: [PageHeaderComponent, FormsModule, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <dash-page-header eyebrow="Agents" title="Factory policy"
+    <dash-page-header eyebrow="AI" title="Factory policy"
       sub="The team's rules for agent work, from ticket to merged PR. Saved in .claude/dashboard/factory.json: commit it so changes get reviewed.">
       <a class="btn ghost sm" routerLink="/factory">Board</a>
     </dash-page-header>

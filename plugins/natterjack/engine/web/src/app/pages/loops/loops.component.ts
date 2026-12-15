@@ -22,7 +22,7 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './loops.component.scss',
   template: `
-    <dash-page-header eyebrow="Agents" title="Loops"
+    <dash-page-header eyebrow="AI" title="Loops"
       sub="What wakes Claude by itself: routines start a run on a schedule, and run loops resume a run when what it watches changes or its interval comes round." />
 
     <div class="panel">

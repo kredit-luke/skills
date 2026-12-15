@@ -9,7 +9,7 @@ import path from "node:path";
  * (copied, where a rename over an open file fails on Windows). `mode`: e.g. 0o600 for a secret.
  * A failed write removes its temp file, which may hold that secret.
  */
-export function writeAtomic(file: string, data: string, mode?: number): void {
+export function writeAtomic(file: string, data: string | Uint8Array, mode?: number): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {

@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal, linkedSignal, viewChild } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import type { LaunchRequest, RunMeta, SearchResponse, SearchResult } from '../../../../../shared/api';
+import type { AgentId, BotView, LaunchRequest, RunMeta, SearchResponse, SearchResult } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
 import { defaultsFor } from '../../core/agents';
@@ -12,6 +12,7 @@ import { askPrompt } from '../../shared/ask-prompt';
 import { SlashInputComponent } from '../../shared/slash-input.component';
 import { AgentFieldsComponent } from '../../shared/agent-fields.component';
 import { AttachComponent } from '../../shared/attach.component';
+import { BotAvatarComponent } from '../../shared/bot-avatar.component';
 import { PageHeaderComponent } from '../../shared/page-header.component';
 import { RunRowComponent } from '../../shared/run-row.component';
 
@@ -26,7 +27,7 @@ function readDocsPref(): string[] {
  */
 @Component({
   selector: 'dash-ask',
-  imports: [PageHeaderComponent, TrustedHtmlPipe, RunRowComponent, AttachComponent, SlashInputComponent, AgentFieldsComponent],
+  imports: [PageHeaderComponent, TrustedHtmlPipe, RunRowComponent, AttachComponent, SlashInputComponent, AgentFieldsComponent, BotAvatarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './ask.component.scss',
   template: `
@@ -44,6 +45,17 @@ function readDocsPref(): string[] {
                 @for (w of data.deck()?.workspaces || []; track w.slug) { <option [value]="w.slug" [selected]="w.slug === ws()">{{ w.name }}</option> }
               </select>
             </label>
+            @if (bots().length) {
+              <label class="bot-pick">As
+                <span class="bot-sel">
+                  @if (bot(); as b) { <dash-bot-avatar [bot]="b" [size]="22" /> }
+                  <select (change)="pickBot($any($event.target).value)" aria-label="Bot">
+                    <option value="" [selected]="!botId()">No bot</option>
+                    @for (b of bots(); track b.id) { <option [value]="b.id" [selected]="b.id === botId()">{{ b.name }}</option> }
+                  </select>
+                </span>
+              </label>
+            }
             <dash-agent-fields [(agent)]="agent" [(modelId)]="model" [(effort)]="effort" />
             <label class="chk"><input type="checkbox" [checked]="useRefs()" (change)="useRefs.set($any($event.target).checked)"> Point it at the matches</label>
             <label class="chk" title="The agent can read and answer but not change anything until this is off.">
@@ -101,6 +113,10 @@ export class AskComponent implements OnInit {
   readonly effort = linkedSignal(() => this.agentDefaults().effort);
   readonly useRefs = signal(true);
   readonly planMode = signal(true);
+  /** Ask as this bot (?bot=<id>, the Bots page's Message): its instructions and memory go with the question. */
+  readonly botId = signal('');
+  readonly bots = computed<BotView[]>(() => (this.data.bots() || []).filter((b) => !b.problem));
+  readonly bot = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
   /** Searchable docs sources (Confluence, …): ticked ones are remembered in this browser. */
   readonly docSources = computed(() => this.data.docSites().filter((s) => s.searchable));
   readonly useDocs = signal<ReadonlySet<string>>(new Set(readDocsPref()));
@@ -108,7 +124,7 @@ export class AskComponent implements OnInit {
   readonly busy = signal(false);
   readonly error = signal('');
   readonly results = computed<SearchResult[]>(() => (this.search()?.results || []).filter((r) => r.ref).slice(0, 6));
-  readonly recentAsks = computed(() => this.data.runs().filter((r) => r.trigger === 'ask').slice(0, 12));
+  readonly recentAsks = computed(() => this.data.runs().filter((r) => r.trigger === 'ask' || r.trigger === 'bot').slice(0, 12));
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seq = 0;
   private readonly att = viewChild<AttachComponent>('att');
@@ -116,6 +132,12 @@ export class AskComponent implements OnInit {
   ngOnInit(): void {
     const q = this.route.snapshot.queryParamMap.get('q');
     if (q) { this.q.set(q); this.runSearch(); }
+    const bot = this.route.snapshot.queryParamMap.get('bot');
+    if (bot) {
+      this.botId.set(bot);
+      // The bot's settings fill the fields once the list is here.
+      void this.data.loadBots().then(() => { if (this.botId() === bot) this.pickBot(bot); });
+    } else if (this.data.bots() === null) this.data.loadBots();
     if (!this.data.docSites().length) this.data.loadDocs();
   }
 
@@ -127,6 +149,18 @@ export class AskComponent implements OnInit {
   }
 
   mark(s: string): string { return markTerms(s, this.search()?.terms); }
+
+  /** Ask as a bot: its agent, model, effort and read-only setting fill the fields (still changeable). */
+  pickBot(id: string): void {
+    this.botId.set(id);
+    const b = this.bots().find((x) => x.id === id);
+    if (!b) return;
+    if (b.agent) this.agent.set(b.agent as AgentId);
+    this.model.set(b.model || '');
+    this.effort.set(b.effort || '');
+    this.planMode.set(!!b.planMode);
+    if (b.workspace) this.ws.set(b.workspace);
+  }
 
   onInput(v: string): void {
     this.q.set(v);
@@ -158,7 +192,9 @@ export class AskComponent implements OnInit {
     const att = this.att();
     if (att?.uploading()) { this.error.set('Wait for the files to finish uploading.'); return; }
     // No budgetUsd: the server applies a cap only when it's turned on in Settings.
-    const body: LaunchRequest = { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: 'auto', trigger: 'ask', attachments: att?.ids() || [] };
+    const bot = this.bot();
+    const body: LaunchRequest = { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: bot?.permissionMode || 'auto', trigger: bot ? 'bot' : 'ask', attachments: att?.ids() || [] };
+    if (bot) body.botId = bot.id;
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));
     if (docs.length) body.docSources = docs;
     this.busy.set(true);

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { RunMeta } from "../../shared/api.ts";
-import { Bots, autoCreatesRoutine, botId, botPrompt, checkBot } from "../src/bots.ts";
+import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botId, botPrompt, checkBot, iconKind, iconPrompt, sanitizeSvg, svgFromAnswer } from "../src/bots.ts";
 import { Routines, checkRoutine } from "../src/routines.ts";
 import { RunManager, applyRoutineBlock, drainable } from "../src/runs.ts";
 import { agentOf } from "../src/agents/index.ts";
@@ -106,6 +106,63 @@ test("botPrompt: the bot's name, instructions and memory file, and how to add a 
   assert.match(text, /<bot-instructions>\nCheck Jira for me\.\n<\/bot-instructions>/);
   assert.match(text, /C:\/ws\/\.claude\/ledger\/bots\/jira-watch\/memory\.md/);
   assert.match(text, /<<ROUTINE>>/);
+});
+
+// ------------------------------------------------------------ icons
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+test("sanitizeSvg: keeps the drawing, takes out what could run or load something", () => {
+  const evil = `<?xml version="1.0"?><!-- hi --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" onload="alert(1)">
+    <script>alert(2)</script><style>@import url(https://x.test/a.css)</style>
+    <foreignObject><div>x</div></foreignObject>
+    <a href="javascript:alert(3)"><path d="M1 1h4" onclick='go()' stroke="#fff"/></a>
+    <use href="#p"/><image xlink:href="https://x.test/t.png"/><rect fill="url(https://x.test/f)" width="2" height="2"/>
+  </svg>trailing`;
+  const out = sanitizeSvg(evil);
+  assert.ok(out.startsWith("<svg") && out.endsWith("</svg>"));
+  for (const bad of ["<script", "alert(2)", "<style", "@import", "foreignObject", "onload", "onclick", "javascript:", "x.test", "<!--", "trailing", "<?xml"]) assert.ok(!out.includes(bad), bad);
+  for (const good of ['d="M1 1h4"', 'stroke="#fff"', 'href="#p"', 'viewBox="0 0 24 24"']) assert.ok(out.includes(good), good);
+  assert.throws(() => sanitizeSvg("<html>nope</html>"), /isn't an SVG/);
+});
+
+test("iconKind reads the bytes, not the name; svgFromAnswer finds the SVG in Claude's answer", () => {
+  assert.equal(iconKind(PNG), "png");
+  assert.equal(iconKind(Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPVP8 ")])), "webp");
+  assert.equal(iconKind(Buffer.from('<svg viewBox="0 0 24 24"></svg>')), "svg");
+  assert.equal(iconKind(Buffer.from("GIF89a....")), null);
+  assert.equal(svgFromAnswer('Here you go:\n```svg\n<svg viewBox="0 0 24 24"><path d="M2 2"/></svg>\n```'), '<svg viewBox="0 0 24 24"><path d="M2 2"/></svg>');
+  assert.throws(() => svgFromAnswer("I can't draw."), /didn't answer with an SVG/);
+  const prompt = iconPrompt({ name: "Jira watch", description: "Items waiting on me", instructions: "Check Jira." });
+  assert.match(prompt, /"Jira watch"/);
+  assert.match(prompt, /Items waiting on me\nCheck Jira\./);
+  assert.match(prompt, /stroke="#ffffff"/);
+});
+
+test("Bots icons: yours take an image (SVGs sanitised), the team's are read-only, and the view links it", () => {
+  const bots = store();
+  bots.save({ name: "Jira watch", color: "", instructions: "x" });
+  assert.equal(bots.view()[0].iconUrl, null);
+  bots.setIcon("jira-watch", PNG);
+  assert.match(bots.view()[0].iconUrl!, /^\/api\/bots\/jira-watch\/icon\?v=\d+$/);
+  assert.equal(bots.iconFile("jira-watch")!.type, "image/png");
+  // A new one replaces it, whatever its kind; an SVG is stored sanitised.
+  bots.setIcon("jira-watch", Buffer.from('<svg viewBox="0 0 24 24" onload="x()"><path d="M1 1"/></svg>'));
+  const icon = bots.iconFile("jira-watch")!;
+  assert.equal(icon.type, "image/svg+xml");
+  assert.ok(!fs.existsSync(path.join(bots.personalDir, "jira-watch", "icon.png")));
+  assert.ok(!fs.readFileSync(icon.file, "utf-8").includes("onload"));
+  assert.throws(() => bots.setIcon("jira-watch", Buffer.from("GIF89a")), /PNG, WebP or SVG/);
+  assert.throws(() => bots.setIcon("jira-watch", Buffer.concat([PNG, Buffer.alloc(ICON_MAX_BYTES)])), /up to 256 KB/);
+  assert.throws(() => bots.setIcon("nope", PNG), /No bot nope/);
+  bots.removeIcon("jira-watch");
+  assert.equal(bots.iconFile("jira-watch"), null);
+  // A team bot's icon comes from its folder (through a PR).
+  teamBot(bots, "pr-sheriff", { name: "PR sheriff" });
+  fs.writeFileSync(path.join(bots.teamDir, "pr-sheriff", "icon.webp"), Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP")]));
+  assert.equal(bots.iconFile("pr-sheriff")!.type, "image/webp");
+  assert.throws(() => bots.setIcon("pr-sheriff", PNG), /pull request/);
+  assert.throws(() => bots.removeIcon("pr-sheriff"), /pull request/);
 });
 
 // ------------------------------------------------------------ schedules

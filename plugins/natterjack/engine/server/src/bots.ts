@@ -27,6 +27,59 @@ const AGENTS = ["claude", "copilot", "codex"];
 const OTHER_AGENT_EFFORTS = [...EFFORTS, ...BOT_EXTRA_EFFORTS];
 /** A new bot's color when none is given. */
 export const DEFAULT_BOT_COLOR = "#6366f1";
+/** An uploaded or generated icon: icon.<ext> in the bot's folder, up to this size. */
+export const ICON_MAX_BYTES = 256 * 1024;
+const ICON_TYPES: Record<string, string> = { svg: "image/svg+xml", png: "image/png", webp: "image/webp" };
+
+// ------------------------------------------------------------------ icons
+
+/**
+ * An SVG with what could run or load something taken out: scripts, foreign objects and embeds,
+ * event handlers, and links that aren't to its own elements (#id). The page shows icons in an
+ * <img> (where nothing runs anyway) and serves them sandboxed; this keeps the file itself inert.
+ * Throws when it isn't an SVG.
+ */
+export function sanitizeSvg(text: string): string {
+  let s = String(text || "").replace(/^﻿/, "");
+  const start = s.search(/<svg[\s>]/i);
+  const end = s.toLowerCase().lastIndexOf("</svg>");
+  if (start < 0 || end < start) throw new Error("That isn't an SVG.");
+  s = s.slice(start, end + 6);
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
+  for (const tag of ["script", "foreignObject", "iframe", "embed", "object", "style", "audio", "video", "animate", "set", "handler", "listener"]) {
+    s = s.replace(new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, "gi"), "").replace(new RegExp(`<${tag}\\b[^>]*\\/?>`, "gi"), "");
+  }
+  s = s.replace(/\s(on[a-z]+)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  // href / xlink:href only to its own elements.
+  s = s.replace(/\s((?:xlink:)?href)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, (m, _k, v) => (/^["']?#/.test(v) ? m : ""));
+  s = s.replace(/javascript:/gi, "").replace(/url\(\s*["']?(?!#)[^)]*\)/gi, "none");
+  return s;
+}
+
+/** The kind of image `data` is (by its bytes, not its name), or null when it isn't one an icon can be. */
+export function iconKind(data: Buffer): "svg" | "png" | "webp" | null {
+  if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+  if (data.length >= 12 && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP") return "webp";
+  if (/<svg[\s>]/i.test(data.subarray(0, 4096).toString("utf-8"))) return "svg";
+  return null;
+}
+
+/** What Generate asks Claude (askClaude, no tools) for: a simple white line icon the page shows on the bot's color. */
+export function iconPrompt(bot: { name: string; description?: string; instructions?: string }): string {
+  const job = [bot.description, (bot.instructions || "").slice(0, 600)].filter(Boolean).join("\n");
+  return [
+    `Draw an icon for a bot named "${bot.name}".`,
+    job ? `What it does:\n${job}` : "",
+    `Answer with one SVG and nothing else: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">, then 1 to 6 simple <path>, <circle>, <rect>, <line> or <polyline> elements. White strokes only, no fills except "none", no text, no gradients, no <style> or scripts. Keep it simple and recognisable at 24 px: one clear symbol for what the bot does, centred with about 2 px of margin.`,
+  ].filter(Boolean).join("\n\n");
+}
+
+/** The SVG in Claude's answer (it may come in a code fence), sanitised. Throws when there's none. */
+export function svgFromAnswer(answer: string): string {
+  const m = String(answer || "").match(/<svg[\s>][\s\S]*<\/svg>/i);
+  if (!m) throw new Error("Claude didn't answer with an SVG. Try again.");
+  return sanitizeSvg(m[0]);
+}
 
 /** A name as a bot id: "Jira Watcher" → "jira-watcher". */
 export function botId(name: string): string {
@@ -157,7 +210,53 @@ export class Bots {
 
   /** The Bots page's list (and the Runs page's channels). */
   view(): BotView[] {
-    return this.list().map(({ bot, source, problem }) => ({ ...bot, source, problem, memoryBytes: this.memoryBytes(bot.id) }));
+    return this.list().map(({ bot, source, problem }) => {
+      const icon = this.iconFile(bot.id);
+      // ?v= changes with the file, so a new icon shows without a reload.
+      const iconUrl = icon ? `/api/bots/${bot.id}/icon?v=${Math.round(icon.mtimeMs)}` : null;
+      return { ...bot, source, problem, memoryBytes: this.memoryBytes(bot.id), iconUrl };
+    });
+  }
+
+  /** The folder a bot's files are in (the team's, or yours), or null when there's no such bot. */
+  private _dir(id: string): string | null {
+    if (!BOT_ID_RE.test(String(id || ""))) return null;
+    if (this.isTeam(id)) return path.join(this.teamDir, id);
+    const mine = path.join(this.personalDir, id);
+    return fs.existsSync(path.join(mine, "bot.json")) ? mine : null;
+  }
+
+  /** The bot's uploaded or generated icon (icon.svg, icon.png or icon.webp in its folder), or null. */
+  iconFile(id: string): { file: string; type: string; mtimeMs: number } | null {
+    const dir = this._dir(id);
+    if (!dir) return null;
+    for (const [ext, type] of Object.entries(ICON_TYPES)) {
+      const file = path.join(dir, `icon.${ext}`);
+      try { return { file, type, mtimeMs: fs.statSync(file).mtimeMs }; } catch { /* next kind */ }
+    }
+    return null;
+  }
+
+  /** Give one of your bots an image as its icon (replacing any other): PNG, WebP or SVG (sanitised). */
+  setIcon(id: string, data: Buffer) {
+    if (this.isTeam(id)) throw new Error("A team bot's icon is changed through a pull request (.claude/dashboard/bots).");
+    const dir = this._dir(id);
+    if (!dir) throw new Error(`No bot ${id}.`);
+    if (!data.length) throw new Error("The file is empty.");
+    if (data.length > ICON_MAX_BYTES) throw new Error(`An icon can be up to ${ICON_MAX_BYTES / 1024} KB.`);
+    const kind = iconKind(data);
+    if (!kind) throw new Error("An icon is a PNG, WebP or SVG image.");
+    const bytes = kind === "svg" ? Buffer.from(sanitizeSvg(data.toString("utf-8")), "utf-8") : data;
+    this.removeIcon(id);
+    writeAtomic(path.join(dir, `icon.${kind}`), bytes);
+  }
+
+  /** Back to its built-in icon. */
+  removeIcon(id: string) {
+    if (this.isTeam(id)) throw new Error("A team bot's icon is changed through a pull request (.claude/dashboard/bots).");
+    const dir = this._dir(id);
+    if (!dir) throw new Error(`No bot ${id}.`);
+    for (const ext of Object.keys(ICON_TYPES)) fs.rmSync(path.join(dir, `icon.${ext}`), { force: true });
   }
 
   /** Create (no id) or replace one of yours. Returns it as saved. */
