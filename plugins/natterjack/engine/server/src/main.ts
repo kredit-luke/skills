@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { restartSelf } from "./self-restart.ts";
-import type { Boot, FactoryIntake, FactoryNotice, ImportRunJob, LaunchRequest, ProfileInfo, PublishPlanResponse, Routine, RoutinesResponse, RunEvent, RunMeta, SessionFolder, SessionFoldersResponse, TerminalSession, TerminalSessionsResponse } from "../../shared/api.ts";
+import type { Boot, BotsResponse, FactoryIntake, FactoryNotice, ImportRunJob, LaunchRequest, ProfileInfo, PublishPlanResponse, Routine, RoutinesResponse, RunEvent, RunMeta, SessionFolder, SessionFoldersResponse, TerminalSession, TerminalSessionsResponse } from "../../shared/api.ts";
 import { implementTicket, runTicket } from "../../shared/run-ticket.ts";
 import { runWorkspace } from "../../shared/run-workspace.ts";
 import { CLAUDE_SESSION_ENV } from "./claude.ts";
@@ -42,6 +42,7 @@ import { IMPLEMENT_PROMPT, REPLYABLE, RunManager, TERMINAL_QUIET_MS, httpError, 
 import { claudeDir, findSession, forkSession, isInside, listSessions as listTerminalSessions, suggestFolders, type SessionInfo } from "./sessions.ts";
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
+import { Bots, autoCreatesRoutine, botPrompt } from "./bots.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
@@ -785,6 +786,7 @@ const runs = new RunManager(LEDGER_DIR, {
     usage.invalidate(); live.refresh("runs"); live.refresh("overview"); live.refresh("routines"); // a finished turn moves the meters and preset stats
     // A meeting's Ask run lists the tickets it created in its outputs: record them against the meeting.
     if (meta.trigger === "meetings" && meta.meetingId) recordRunTickets(meetingTickets, meta, attachments.output(meta.id, TICKETS_FILE));
+    autoCreateBotRoutine(meta);
   },
   onTurnStart: (meta) => { runChanges.snapshot({ ...meta }).catch(() => {}); },
   onChange: (meta) => {
@@ -1292,7 +1294,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** Every effort another agent may take (Codex adds "ultra"); the CLI rejects one its model doesn't. */
 const AGENT_EFFORTS = [...EFFORTS, "ultra", "none"];
 const PERMISSION_MODES = ["auto", "acceptEdits", "dontAsk", "plan"];
-const TRIGGERS = new Set(["manual", "ask", "explain", "search", "issues", "make-changes", "meetings", "memory"]);
+const TRIGGERS = new Set(["manual", "ask", "explain", "search", "issues", "make-changes", "meetings", "memory", "bot"]);
 const MAX_RUN_BUDGET_USD = 100;
 // A run whose preset sets no cap gets this one while runBudget is on.
 const DEFAULT_RUN_BUDGET_USD = 5;
@@ -1383,7 +1385,7 @@ function replyToRun(id: string, body: Record<string, any>): RunMeta {
   const budgetUsd = !deck.config().limits.runBudget || isRoutedId(model) ? null : run?.budgetUsd ? undefined : DEFAULT_RUN_BUDGET_USD;
   // On to a Claude model: the effort asked for, else the deck's default (an open model takes none).
   const effort = switchTo === undefined ? undefined : isRoutedId(switchTo) ? null : (EFFORTS.includes(body.effort) ? body.effort : deck.config().defaults.effort) || null;
-  return runs.reply(id, body.text, { budgetUsd, attachments: ids, ...(switchTo !== undefined ? { model: switchTo, effort } : {}) });
+  return runs.reply(id, body.text, { budgetUsd, attachments: ids, automatic: body.automatic === true, ...(switchTo !== undefined ? { model: switchTo, effort } : {}) });
 }
 
 const QUEUE_ACTIONS = new Set<string>(["queue", "queue-auto", "queue-edit", "queue-remove", "queue-send"]);
@@ -1415,6 +1417,20 @@ function cancelRun(id: string): void {
 
 /** Validate a launch request and start the run. Throws with a user-facing message. */
 function launchRun(body: LaunchRequest, trigger: string): RunMeta {
+  // As a bot: its settings fill in what the launch leaves out (a routine's own model or effort still wins).
+  const found = body.botId ? bots.get(String(body.botId)) : null;
+  if (body.botId && !found) throw httpError(400, `Unknown bot ${body.botId}`);
+  if (found?.problem) throw httpError(400, `The bot ${found.bot.name} can't run: ${found.problem}`);
+  const bot = found?.bot || null;
+  if (bot) {
+    const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+    const fill: Partial<LaunchRequest> = { agent: bot.agent, model: bot.model, effort: bot.effort, workspace: bot.workspace, permissionMode: bot.permissionMode };
+    body = { ...body };
+    for (const [k, v] of Object.entries(fill)) if (!given((body as any)[k]) && given(v)) (body as any)[k] = v;
+    if (body.planMode === undefined && bot.planMode) body.planMode = true;
+    // A Claude alias or effort the launch picked means nothing to a Copilot or Codex bot: its own apply.
+    if (bot.agent && bot.agent !== "claude" && body.agent === bot.agent && !given(bot.model)) body.model = undefined;
+  }
   const presetAgent = body.presetId ? (deck.preset(body.presetId) as any)?.agent : undefined;
   const agentId = body.agent ?? presetAgent ?? deck.config().defaults.agent ?? "claude";
   if (!isAgentId(agentId)) throw httpError(400, `Unknown agent ${agentId}`);
@@ -1451,6 +1467,9 @@ function launchRun(body: LaunchRequest, trigger: string): RunMeta {
   const args = body.args || {};
   const argText = Object.values(args).filter(Boolean).join(" ");
   const docs = docsRunNote(body.docSources, body.docPage);
+  // A bot's memory folder is in the ledger, outside a worktree's folder: the run may write there.
+  const botDir = bot ? path.dirname(bots.memoryFile(bot.id)) : null;
+  if (botDir) fs.mkdirSync(botDir, { recursive: true });
   // Nobody answers it: asked for on the launch, or an `auto` option is on (Implement's --auto, the Factory's autonomous mode).
   const autoOption = (preset?.options || []).find((o: any) => o.name === "auto");
   const autoAsked = body.options?.auto;
@@ -1458,9 +1477,9 @@ function launchRun(body: LaunchRequest, trigger: string): RunMeta {
 
   return runs.start({
     docSources: docs.keys,
-    extraPrompt: docs.note,
+    extraPrompt: [bot ? botPrompt(bot, bots.memoryFile(bot.id)) : null, docs.note].filter(Boolean).join("\n\n") || null,
     // A memory fix edits Claude's memory folder, outside the workspace: any agent's sandbox may write there.
-    addDirs: body.trigger === "memory" ? [...docs.addDirs, memory.dir] : docs.addDirs,
+    addDirs: [...(body.trigger === "memory" ? [...docs.addDirs, memory.dir] : docs.addDirs), ...(botDir ? [botDir] : [])],
     presetId: preset ? preset.id : null,
     label: runLabel(preset ? `${preset.label}${argText ? ` · ${argText}` : ""}` : body.label, prompt),
     prompt,
@@ -1477,6 +1496,8 @@ function launchRun(body: LaunchRequest, trigger: string): RunMeta {
     attachments: attachmentIds,
     agent: agentId,
     autonomous,
+    botId: bot?.id,
+    automatic: trigger.startsWith("routine:"),
   });
 }
 
@@ -1508,11 +1529,29 @@ function readRawBody(req: http.IncomingMessage, max: number, tooLarge = `Files c
   });
 }
 
+// Bots (bots.ts): the team's from .claude/dashboard/bots (through a PR), yours and every bot's memory in the ledger.
+const bots = new Bots({ teamDir: path.join(MAIN_WORKSPACE_PATH, ".claude", "dashboard", "bots"), personalDir: path.join(LEDGER_DIR, "bots") });
+
+/** A bot's turn that a person started proposed a routine: create it as one of the bot's schedules (bots.ts autoCreatesRoutine). */
+function autoCreateBotRoutine(meta: RunMeta) {
+  if (!autoCreatesRoutine(meta)) return;
+  try {
+    const routine = routines.save({ ...meta.routineProposal!.routine, bot: meta.botId, id: undefined });
+    runs.markRoutineCreated(meta.id, routine.id, { auto: true });
+    routinesChanged();
+  } catch { /* stays a proposal: Create on the run page says what's wrong */ }
+}
+
+function botsView(): BotsResponse {
+  return { bots: bots.view() };
+}
+
 // Routines (routines.ts): team ones from deck.json, your own from the ledger, started on their schedule.
 const routines = new Routines(path.join(LEDGER_DIR, "routines.json"), () => {
   const { routines: list, presets } = deck.config();
   return { routines: list, presets };
 }, HOSTED ? null : (id, entry) => deck.saveTeamRoutine(id, entry));
+routines.botExists = (id) => !!bots.get(id);
 
 /** A routine's prompt: its preset filled in, or its own prompt. */
 function routinePrompt(r: Routine): string {
@@ -1528,12 +1567,12 @@ function fireRoutine(r: Routine, lastRunId: string | null): FireOutcome {
     const last = runs.get(lastRunId);
     if (last && REPLYABLE.has(last.status) && !last.remote && !last.handoffPendingAt) {
       const text = `[Dashboard routine] ${r.label || r.id}: the next scheduled run (${describeSchedule(r)}).\n\n${routinePrompt(r)}`;
-      return { ok: true, runId: replyToRun(lastRunId, { text }).id };
+      return { ok: true, runId: replyToRun(lastRunId, { text, automatic: true }).id };
     }
   }
   const run = launchRun({
     presetId: r.preset, args: r.args, prompt: r.preset ? undefined : r.prompt, label: r.label,
-    workspace: r.workspace, model: r.model, effort: r.effort, permissionMode: r.permissionMode,
+    workspace: r.workspace, model: r.model, effort: r.effort, permissionMode: r.permissionMode, botId: r.bot,
   }, `routine:${r.id}`);
   return { ok: true, runId: run.id };
 }
@@ -1571,7 +1610,7 @@ const watcher = new Watcher(runs, {
     const blocker = launchBlocker(runs.get(id)?.agent, runs.get(id)?.model);
     if (blocker) return blocker;
     try {
-      runs.reply(id, text, { budgetUsd: deck.config().limits.runBudget ? undefined : null });
+      runs.reply(id, text, { budgetUsd: deck.config().limits.runBudget ? undefined : null, automatic: true });
       return null;
     } catch (e) {
       return e.message;
@@ -2424,6 +2463,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     }
     if (p === "/api/deck") return sendJson(res, deckView());
     if (p === "/api/routines") return sendJson(res, routinesView());
+    if (p === "/api/bots") return sendJson(res, botsView());
     if (p === "/api/sessions") {
       if (HOSTED) return sendJson(res, { sessions: [] } satisfies TerminalSessionsResponse);
       const now = Date.now();
@@ -2675,6 +2715,27 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     const edits = body.routine && typeof body.routine === "object" ? body.routine : {};
     const routine = routines.save({ ...proposal.routine, ...edits, id: undefined });
     return sendJson(res, { routine, run: runs.markRoutineCreated(meta.id, routine.id), ...routinesChanged() });
+  }
+  // Bots: yours are created, changed and deleted here; the team's change through a PR.
+  if (p === "/api/bots") {
+    const input = body.bot && typeof body.bot === "object" ? body.bot : body;
+    let bot;
+    try { bot = bots.save(input); } catch (e) { throw httpError(400, (e as Error).message); }
+    return sendJson(res, { ...botsView(), bot });
+  }
+  const botMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/(delete|clear-memory)$/);
+  if (botMatch) {
+    const [, id, action] = botMatch;
+    try {
+      if (action === "clear-memory") bots.clearMemory(id);
+      else {
+        bots.remove(id);
+        // Its schedules go with it (yours; a team routine naming it shows the bot is gone).
+        for (const { routine, source } of routines.list()) if (source === "personal" && routine.bot === id) routines.remove(routine.id);
+        routinesChanged();
+      }
+    } catch (e) { throw httpError(400, (e as Error).message); }
+    return sendJson(res, botsView());
   }
   const routineMatch = p.match(/^\/api\/routines\/([a-z0-9-]+)\/(delete|enabled|run)$/);
   if (routineMatch) {

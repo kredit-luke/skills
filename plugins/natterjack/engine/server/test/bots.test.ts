@@ -1,0 +1,205 @@
+// Bots: checking and storing them (yours vs the team's), the prompt a bot run gets, routines as a
+// bot's schedules, and which turns count as a person's (a bot creates routines on its own only
+// from those) through the real RunManager with a fake claude.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { RunMeta } from "../../shared/api.ts";
+import { Bots, autoCreatesRoutine, botId, botPrompt, checkBot } from "../src/bots.ts";
+import { Routines, checkRoutine } from "../src/routines.ts";
+import { RunManager, applyRoutineBlock, drainable } from "../src/runs.ts";
+import { agentOf } from "../src/agents/index.ts";
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dash-bots-"));
+after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} });
+
+const good = { id: "jira-watch", name: "Jira watch", instructions: "Check Jira for me." };
+
+// ------------------------------------------------------------ checking
+
+test("checkBot: tidies a good bot and says what's wrong with a bad one", () => {
+  assert.deepEqual(checkBot({ ...good, extra: 1, color: "#AABBCC", planMode: false, description: " ", icon: "issues" }),
+    { id: "jira-watch", name: "Jira watch", color: "#aabbcc", instructions: "Check Jira for me.", icon: "issues" });
+  assert.equal(checkBot(good).color, "#6366f1", "a default color");
+  assert.deepEqual(checkBot({ ...good, agent: "claude", model: "local/qwen3:8b", effort: "high", workspace: "main", permissionMode: "acceptEdits", planMode: true }),
+    { ...good, color: "#6366f1", agent: "claude", model: "local/qwen3:8b", effort: "high", workspace: "main", permissionMode: "acceptEdits", planMode: true });
+  assert.equal(checkBot({ ...good, agent: "codex", effort: "none" }).effort, "none", "Codex takes its own efforts");
+  const bad: [any, RegExp][] = [
+    [{ ...good, id: "Bad Id" }, /id/],
+    [{ ...good, name: "" }, /name/],
+    [{ ...good, name: "x".repeat(41) }, /longer than 40/],
+    [{ ...good, instructions: "  " }, /instructions are empty/],
+    [{ ...good, color: "red" }, /isn't a color/],
+    [{ ...good, icon: "<svg>" }, /Unknown icon/],
+    [{ ...good, agent: "gpt" }, /Unknown agent/],
+    [{ ...good, model: "--bare" }, /Invalid model/],
+    [{ ...good, agent: "copilot", model: "local/qwen3:8b" }, /run on Claude Code/],
+    [{ ...good, effort: "none" }, /Unknown effort/],
+    [{ ...good, permissionMode: "bypassPermissions" }, /Unsupported permission mode/],
+  ];
+  for (const [input, re] of bad) assert.throws(() => checkBot(input), re, JSON.stringify(input));
+  assert.equal(botId("  Jira Watcher! "), "jira-watcher");
+  assert.equal(botId("!!"), "bot");
+});
+
+// ------------------------------------------------------------ storing
+
+function store() {
+  const dir = fs.mkdtempSync(path.join(TMP, "store-"));
+  return new Bots({ teamDir: path.join(dir, "team"), personalDir: path.join(dir, "ledger") });
+}
+function teamBot(bots: Bots, id: string, json: unknown, instructions = "Team work.") {
+  fs.mkdirSync(path.join(bots.teamDir, id), { recursive: true });
+  fs.writeFileSync(path.join(bots.teamDir, id, "bot.json"), typeof json === "string" ? json : JSON.stringify(json));
+  fs.writeFileSync(path.join(bots.teamDir, id, "instructions.md"), instructions);
+}
+
+test("Bots: yours are saved as bot.json + instructions.md; a new name never takes an existing id", () => {
+  const bots = store();
+  const a = bots.save({ name: "Jira watch", color: "#112233", instructions: "Check Jira.\r\nThen report." });
+  assert.equal(a.id, "jira-watch");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bots.personalDir, "jira-watch", "bot.json"), "utf-8")), { name: "Jira watch", color: "#112233" });
+  assert.equal(fs.readFileSync(path.join(bots.personalDir, "jira-watch", "instructions.md"), "utf-8"), "Check Jira.\nThen report.\n");
+  teamBot(bots, "pr-sheriff", { name: "PR sheriff" });
+  assert.equal(bots.save({ name: "Jira watch", color: "", instructions: "x" }).id, "jira-watch-2");
+  assert.equal(bots.save({ name: "PR sheriff", color: "", instructions: "x" }).id, "pr-sheriff-2", "not a team bot's id");
+  // Replace keeps the id; one that isn't yours can't be replaced.
+  assert.equal(bots.save({ id: "jira-watch", name: "Jira watcher", color: "", instructions: "y" }).name, "Jira watcher");
+  assert.throws(() => bots.save({ id: "nope", name: "n", color: "", instructions: "y" }), /No bot nope/);
+  assert.deepEqual(bots.view().map((b) => [b.id, b.source]), [["pr-sheriff", "team"], ["jira-watch", "personal"], ["jira-watch-2", "personal"], ["pr-sheriff-2", "personal"]]);
+});
+
+test("Bots: team bots are read-only here, a broken one shows its problem, and memory is always in the ledger", () => {
+  const bots = store();
+  teamBot(bots, "pr-sheriff", { name: "PR sheriff", color: "#00ff00", model: "sonnet" });
+  teamBot(bots, "broken", "{ not json");
+  teamBot(bots, "no-words", { name: "No words" }, "");
+  const sheriff = bots.get("pr-sheriff")!;
+  assert.equal(sheriff.source, "team");
+  assert.equal(sheriff.problem, null);
+  assert.equal(sheriff.bot.model, "sonnet");
+  assert.match(bots.get("broken")!.problem!, /isn't valid JSON/);
+  assert.match(bots.get("no-words")!.problem!, /instructions are empty/);
+  assert.throws(() => bots.save({ id: "pr-sheriff", name: "x", color: "", instructions: "y" }), /pull request/);
+  assert.throws(() => bots.remove("pr-sheriff"), /pull request/);
+  // A team bot's memory folder in the ledger isn't one of your bots.
+  assert.equal(bots.memoryFile("pr-sheriff"), path.join(bots.personalDir, "pr-sheriff", "memory.md"));
+  fs.mkdirSync(path.dirname(bots.memoryFile("pr-sheriff")), { recursive: true });
+  fs.writeFileSync(bots.memoryFile("pr-sheriff"), "Handled PR #12.");
+  assert.equal(bots.view().filter((b) => b.id === "pr-sheriff").length, 1);
+  assert.equal(bots.view().find((b) => b.id === "pr-sheriff")!.memoryBytes, 15);
+  bots.clearMemory("pr-sheriff");
+  assert.equal(bots.memoryBytes("pr-sheriff"), 0);
+  // Your own: removed with its memory; ids that aren't ids find nothing.
+  bots.save({ name: "Mine", color: "", instructions: "x" });
+  bots.remove("mine");
+  assert.equal(bots.get("mine"), null);
+  assert.equal(bots.get("../team/pr-sheriff"), null);
+  assert.throws(() => bots.remove("../x"), /No bot/);
+});
+
+test("botPrompt: the bot's name, instructions and memory file, and how to add a schedule", () => {
+  const text = botPrompt(checkBot({ ...good, description: "watches KREDIT" }), "C:\\ws\\.claude\\ledger\\bots\\jira-watch\\memory.md");
+  assert.match(text, /dashboard bot "Jira watch" \(watches KREDIT\)/);
+  assert.match(text, /<bot-instructions>\nCheck Jira for me\.\n<\/bot-instructions>/);
+  assert.match(text, /C:\/ws\/\.claude\/ledger\/bots\/jira-watch\/memory\.md/);
+  assert.match(text, /<<ROUTINE>>/);
+});
+
+// ------------------------------------------------------------ schedules
+
+test("routines: `bot` makes one a bot's schedule; a gone bot's routine shows a problem instead of firing", () => {
+  assert.equal(checkRoutine({ id: "a", prompt: "x", every: "1h", bot: "jira-watch" }).bot, "jira-watch");
+  assert.throws(() => checkRoutine({ id: "a", prompt: "x", every: "1h", bot: "Not A Bot" }), /Unknown bot/);
+  const dir = fs.mkdtempSync(path.join(TMP, "routines-"));
+  const routines = new Routines(path.join(dir, "routines.json"), () => ({ routines: [], presets: [] }));
+  routines.save({ label: "Waiting on me", prompt: "Check.", every: "1h", bot: "jira-watch" });
+  routines.save({ label: "Gone", prompt: "Check.", every: "1h", bot: "old-bot" });
+  routines.botExists = (id) => id === "jira-watch";
+  assert.deepEqual(routines.list().map((r) => [r.routine.id, r.problem]), [["waiting-on-me", null], ["gone", "The bot old-bot doesn't exist any more."]]);
+});
+
+test("applyRoutineBlock in a bot's run: the routine is the bot's, and the bot's own model and workspace apply when it fires", () => {
+  const meta = { workspace: "main", model: "opus", effort: "medium", botId: "jira-watch", routineProposal: null } as unknown as RunMeta;
+  applyRoutineBlock(meta, '<<ROUTINE>>{"label":"Waiting on me","prompt":"Check Jira.","every":"1h","between":"08:00-18:00","days":"weekdays","bot":"other"}<</ROUTINE>>');
+  assert.deepEqual(meta.routineProposal!.routine, { label: "Waiting on me", prompt: "Check Jira.", every: "1h", between: "08:00-18:00", days: "weekdays", bot: "jira-watch" });
+  applyRoutineBlock(meta, '<<ROUTINE>>{"label":"Fast","prompt":"x","at":"09:00","model":"haiku"}<</ROUTINE>>');
+  assert.equal((meta.routineProposal!.routine as { model?: string }).model, "haiku", "the block's own choice still wins");
+});
+
+test("autoCreatesRoutine: only a bot's routine, proposed in a turn a person started", () => {
+  const T = "2026-12-15T10:00:00.000Z";
+  const proposal = { routine: { prompt: "x", every: "1h" }, proposedAt: "2026-12-15T10:05:00.000Z", error: null, routineId: null };
+  const base = { botId: "jira-watch", routineProposal: proposal, turnStartedAt: T } as any;
+  assert.equal(autoCreatesRoutine(base), true);
+  assert.equal(autoCreatesRoutine({ ...base, botId: undefined }), false, "not a bot's run: Create on the run page");
+  assert.equal(autoCreatesRoutine({ ...base, turnAutomatic: true }), false, "a routine's or a watch's turn");
+  assert.equal(autoCreatesRoutine({ ...base, autonomous: true }), false);
+  assert.equal(autoCreatesRoutine({ ...base, routineProposal: { ...proposal, error: "bad" } }), false);
+  assert.equal(autoCreatesRoutine({ ...base, routineProposal: { ...proposal, routineId: "done" } }), false, "already created");
+  assert.equal(autoCreatesRoutine({ ...base, routineProposal: { ...proposal, proposedAt: "2026-12-15T09:00:00.000Z" } }), false, "an earlier turn's");
+  assert.equal(autoCreatesRoutine({ ...base, routineProposal: null }), false);
+});
+
+// ------------------------------------------------------------ runs as a bot
+
+// The command line is recorded where it's built (a Windows .cmd shim can't pass multi-line rules through cmd.exe).
+const FAKE = `
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", total_cost_usd: 0, num_turns: 1 }));
+`;
+
+before(() => {
+  const bin = path.join(TMP, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "fake-claude.mjs"), FAKE);
+  const file = process.platform === "win32" ? path.join(bin, "claude.cmd") : path.join(bin, "claude");
+  if (process.platform === "win32") fs.writeFileSync(file, `@"${process.execPath}" "%~dp0fake-claude.mjs" %*\r\n`);
+  else fs.writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/fake-claude.mjs" "$@"\n`, { mode: 0o755 });
+  process.env.DASHBOARD_CLAUDE_BIN = file;
+});
+
+function settled(runs: RunManager, id: string, ms = 15000): Promise<RunMeta> {
+  const end = Date.now() + ms;
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      const m = runs.get(id);
+      if (m && !runs.live.has(id) && m.status === "succeeded" && !drainable(m)) return resolve(m);
+      if (Date.now() > end) return reject(new Error(`run ${id} still ${m && m.status}`));
+      setTimeout(tick, 50);
+    };
+    tick();
+  });
+}
+
+test("a bot run: its prompt and memory folder reach the CLI every turn, and turnAutomatic says who started each turn", async () => {
+  const ledger = fs.mkdtempSync(path.join(TMP, "ledger-"));
+  const memDir = path.join(ledger, "bots", "jira-watch");
+  fs.mkdirSync(memDir, { recursive: true });
+  const claude = agentOf("claude");
+  const built: string[][] = [];
+  const turnArgs = claude.turnArgs.bind(claude);
+  claude.turnArgs = (t) => { const a = turnArgs(t); built.push(a); return a; };
+  after(() => { claude.turnArgs = turnArgs; });
+  const runs = new RunManager(ledger);
+  const extraPrompt = botPrompt(checkBot(good), path.join(memDir, "memory.md"));
+  // Fired by a routine: automatic.
+  let m = runs.start({ prompt: "Check.", cwd: ledger, botId: "jira-watch", extraPrompt, addDirs: [memDir], trigger: "routine:waiting-on-me", automatic: true });
+  m = await settled(runs, m.id);
+  assert.equal(m.botId, "jira-watch");
+  assert.equal(m.turnAutomatic, true);
+  // A person replies: their turn.
+  runs.reply(m.id, "Also look at KREDIT-1.");
+  m = await settled(runs, m.id);
+  assert.equal(m.turnAutomatic, undefined);
+  // A watch's wake-up: automatic again.
+  runs.reply(m.id, "Wake-up 1.", { automatic: true });
+  m = await settled(runs, m.id);
+  assert.equal(m.turnAutomatic, true);
+  assert.equal(built.length, 3);
+  for (const a of built) {
+    assert.match(a[a.indexOf("--append-system-prompt") + 1], /<bot-instructions>\nCheck Jira for me\./);
+    assert.ok(a.some((x, i) => a[i - 1] === "--add-dir" && x === memDir), "the memory folder is writable every turn");
+  }
+});
