@@ -428,7 +428,7 @@ export function builderPrompt(opts: { workspaces: string[] }): string {
       `- jira: {"jql":"…","everyMinutes":5}, only for a bot that should wake when Jira issues change (e.g. ones waiting on the person). The dashboard runs the JQL every few minutes and starts a run listing the issues that are new in the results or changed; the instructions then say what to do with them. everyMinutes ${JIRA_EVERY_MIN} to ${JIRA_EVERY_MAX}.`,
       `- instructions (required): what the bot does on each run, written to the bot as "you". Say where to look, what to check, what to report and in what shape, what it must never do, and what to keep in its memory file between runs (what it has already handled). Plain Markdown, as long as the job needs and no longer.`,
     ].filter(Boolean).join("\n"),
-    `The block is a proposal: the run page shows it as a card and nothing is saved until they click Create bot. If they want changes, they reply and you end that turn with a new block. Don't write any bot files yourself.`,
+    `The block is a proposal: the run page shows it as a card at the top of the page, above the transcript, and nothing is saved until they click Create bot there. If you mention it, say it's at the top (never "below"). If they want changes, they reply and you end that turn with a new block. Don't write any bot files yourself.`,
   ].join("\n\n");
 }
 

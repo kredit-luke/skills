@@ -36,7 +36,7 @@ export function loopRules(tools: string): string {
 {"every":"30m","prompt":"Check the staging deploy's error rate and report anything new.","days":1}
 <</WATCH>>
   A watch stays on across turns. On a wake-up where nothing needs doing, say so in one line and end with <<WATCH>>{"noop":true}<</WATCH>>. End a later turn with a new block to replace the watch, or with <<WATCH>>{"stop":true}<</WATCH>> to end it.
-- Work that should start fresh on a schedule ("every weekday at 9", "each morning", "every 2 hours during work hours") is a routine, not a watch: each time, the dashboard starts a new run with the prompt. Don't set one up any other way; propose it by ending your turn with a routine block (the user creates it with one click, and nothing is scheduled until they do). "at" + "days" ("daily", "weekdays", "weekends" or ["mon","thu"]), or "every" with optional "between":"08:00-18:00"; "mode":"continue" replies to the routine's last run instead of starting a new one:
+- Work that should start fresh on a schedule ("every weekday at 9", "each morning", "every 2 hours during work hours") is a routine, not a watch: each time, the dashboard starts a new run with the prompt. Don't set one up any other way; propose it by ending your turn with a routine block (it shows as a card at the top of the run page, above the transcript; the user creates it with one click there, and nothing is scheduled until they do). "at" + "days" ("daily", "weekdays", "weekends" or ["mon","thu"]), or "every" with optional "between":"08:00-18:00"; "mode":"continue" replies to the routine's last run instead of starting a new one:
 <<ROUTINE>>
 {"label":"<short name>","prompt":"<what each run does, in full>","at":"09:00","days":"weekdays"}
 <</ROUTINE>>`;
