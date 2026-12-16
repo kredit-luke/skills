@@ -44,6 +44,8 @@ import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
 import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, builderPrompt, iconPrompt, sharePrompt, svgFromAnswer } from "./bots.ts";
 import { JiraTriggers } from "./bot-triggers.ts";
+import { TRANSCRIBE_MAX_BYTES, WHISPER_MODELS, Whisper, pickModel, whisperInstallCommand, whisperPrompt } from "./whisper.ts";
+import { hardware } from "./hardware.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
@@ -1617,6 +1619,18 @@ function routinesChanged(): RoutinesResponse {
   return v;
 }
 
+// Local dictation (whisper.ts): whisper-server on 127.0.0.1, started on the first transcription.
+const whisper = new Whisper();
+// The model that suits this machine, unless the other one is the one already downloaded.
+void hardware(MAIN_WORKSPACE_PATH).then((hw) => {
+  const picked = pickModel(hw);
+  const other = (Object.keys(WHISPER_MODELS) as (keyof typeof WHISPER_MODELS)[]).find((m) => m !== picked)!;
+  whisper.model = !whisper.modelReady(picked) && whisper.modelReady(other) ? other : picked;
+}).catch(() => {});
+function dictationView() {
+  return { available: !HOSTED, ...whisper.status() };
+}
+
 // Bots' Jira triggers (bot-triggers.ts): a bot's JQL, checked every few minutes; a new or changed issue starts a run of it.
 const jiraTriggers = new JiraTriggers(path.join(LEDGER_DIR, "bot-triggers.json"), {
   bots: () => bots.list(),
@@ -2185,7 +2199,7 @@ async function handleRemote(req: http.IncomingMessage, res: http.ServerResponse,
 }
 
 /** POSTs that open something on the server's own screen or ports, refused when hosted. */
-const LOCAL_ONLY_POSTS = new Set(["/api/sessions/adopt", "/api/sessions/move", "/api/sessions/folders", "/api/models/routing", "/api/models/start", "/api/models/pull", "/api/models/cancel", "/api/models/delete", "/api/models/prepare", "/api/models/install-ollama", "/api/machine/install", "/api/machine/google-client", "/api/knowledge/setup", "/api/knowledge/store-source", "/api/docs/preview", "/api/apps/action", "/api/restart", "/api/onboarding/atlassian-secret"]);
+const LOCAL_ONLY_POSTS = new Set(["/api/sessions/adopt", "/api/sessions/move", "/api/sessions/folders", "/api/models/routing", "/api/models/start", "/api/models/pull", "/api/models/cancel", "/api/models/delete", "/api/models/prepare", "/api/models/install-ollama", "/api/machine/install", "/api/dictation/install", "/api/dictation/model", "/api/dictation/cancel", "/api/transcribe", "/api/machine/google-client", "/api/knowledge/setup", "/api/knowledge/store-source", "/api/docs/preview", "/api/apps/action", "/api/restart", "/api/onboarding/atlassian-secret"]);
 
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, user: string | null) {
   const p = url.pathname;
@@ -2501,6 +2515,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     if (p === "/api/deck") return sendJson(res, deckView());
     if (p === "/api/routines") return sendJson(res, routinesView());
     if (p === "/api/bots") return sendJson(res, botsView());
+    if (p === "/api/dictation") return sendJson(res, dictationView());
     const botIcon = p.match(/^\/api\/bots\/([a-z0-9-]+)\/icon$/);
     if (botIcon) {
       const icon = bots.iconFile(botIcon[1]);
@@ -2601,6 +2616,13 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 
   if (req.method !== "POST") return sendError(res, 405, "Method not allowed");
   if (req.headers["x-dash-token"] !== DASH_TOKEN) return sendError(res, 403, "Missing or stale token; reload the page.");
+  if (p === "/api/transcribe") {
+    // The raw WAV (16 kHz mono, from the page): held in memory for this request only, never written to disk.
+    const wav = await readRawBody(req, TRANSCRIBE_MAX_BYTES, "A recording can be up to about 5 minutes.");
+    try {
+      return sendJson(res, { text: await whisper.transcribe(wav, whisperPrompt(workspaceConfig().dictation.words)) });
+    } catch (e) { throw httpError(502, (e as Error).message); }
+  }
   const botIconUpload = p.match(/^\/api\/bots\/([a-z0-9-]+)\/icon$/);
   if (botIconUpload) {
     // The raw image (not JSON): PNG, WebP or SVG.
@@ -3153,6 +3175,14 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     }
     return sendError(res, 404, "Unknown meetings action");
   }
+  if (p === "/api/dictation/install") {
+    // The command is the server's (a pinned, hash-checked build on Windows; Homebrew on macOS), never the browser's.
+    const cmd = whisperInstallCommand();
+    if (!cmd) return sendError(res, 400, "There's no prebuilt whisper.cpp for this OS: build it (github.com/ggml-org/whisper.cpp) and put whisper-server on PATH.");
+    return sendJson(res, await openTerminal(cmd, MAIN_WORKSPACE_PATH, "Setup: whisper.cpp"));
+  }
+  if (p === "/api/dictation/model") { whisper.downloadModel(); return sendJson(res, dictationView(), 202); }
+  if (p === "/api/dictation/cancel") { whisper.cancelDownload(); return sendJson(res, dictationView()); }
   if (p === "/api/machine/install") return sendJson(res, await machine.install(String(body.id || ""))); // only the id crosses the wire
   // The People page's Google OAuth client file, kept in the ledger (people/google-login.ts).
   if (p === "/api/machine/google-client") return sendJson(res, { ok: true, ...saveGoogleClient(LEDGER_DIR, String(body.content || "")) });

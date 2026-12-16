@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dictationError, dictationSupport, withDictation } from './dictation';
+import { canRecord, dictationError, dictationSupport, downmix, encodeWav, recordError, withDictation } from './dictation';
 
 describe('dictationSupport', () => {
   const api = { webkitSpeechRecognition: function () {} };
@@ -43,5 +43,39 @@ describe('dictationError', () => {
     expect(dictationError('not-allowed')).toMatch(/blocked/);
     expect(dictationError('no-speech')).toBeNull();
     expect(dictationError('weird')).toMatch(/weird/);
+  });
+});
+
+describe('local dictation helpers', () => {
+  it('canRecord needs MediaRecorder, getUserMedia and AudioContext (any browser)', () => {
+    const ok = { MediaRecorder: class {}, AudioContext: class {}, navigator: { mediaDevices: { getUserMedia: () => null } } };
+    expect(canRecord(ok)).toBe(true);
+    expect(canRecord({ ...ok, MediaRecorder: undefined })).toBe(false);
+    expect(canRecord({ ...ok, navigator: {} })).toBe(false);
+    expect(canRecord(undefined)).toBe(false);
+  });
+
+  it('downmix averages the channels', () => {
+    const one = new Float32Array([0.5, -0.5]);
+    expect(downmix([one])).toBe(one);
+    expect(Array.from(downmix([new Float32Array([1, 0]), new Float32Array([0, -1])]))).toEqual([0.5, -0.5]);
+  });
+
+  it('encodeWav writes a 16-bit mono PCM WAV, clipping out-of-range samples', () => {
+    const buf = encodeWav(new Float32Array([0, 1, -1, 2]), 16000);
+    const v = new DataView(buf);
+    const str = (o: number, n: number) => String.fromCharCode(...new Uint8Array(buf, o, n));
+    expect(buf.byteLength).toBe(44 + 8);
+    expect([str(0, 4), str(8, 4), str(12, 4), str(36, 4)]).toEqual(['RIFF', 'WAVE', 'fmt ', 'data']);
+    expect(v.getUint32(4, true)).toBe(36 + 8);
+    expect([v.getUint16(20, true), v.getUint16(22, true), v.getUint32(24, true), v.getUint32(28, true), v.getUint16(34, true)]).toEqual([1, 1, 16000, 32000, 16]);
+    expect(v.getUint32(40, true)).toBe(8);
+    expect([0, 1, 2, 3].map((i) => v.getInt16(44 + i * 2, true))).toEqual([0, 32767, -32768, 32767]);
+  });
+
+  it('recordError says what a microphone failure means', () => {
+    expect(recordError({ name: 'NotAllowedError' })).toMatch(/blocked/);
+    expect(recordError({ name: 'NotFoundError' })).toBe('No microphone found.');
+    expect(recordError(new Error('boom'))).toBe("Couldn't record: boom");
   });
 });

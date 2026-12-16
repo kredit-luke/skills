@@ -22,6 +22,8 @@
  *                      for this person, from `claude mcp list`; the button opens claude.ai's connectors
  *   claude-code        Claude Code installed and signed in (`claude auth status`); Sign in
  *                      opens a terminal running `claude auth login`
+ *   whisper            whisper.cpp's whisper-server for local dictation (whisper.ts): installed in
+ *                      ~/.natterjack/whisper/bin or on PATH; Install runs whisper.ts's command
  *   claude-plugin      a Claude Code plugin (`plugin`: "name@marketplace") installed and enabled for
  *                      this workspace; Install opens a terminal that adds its marketplace (`marketplace`:
  *                      a GitHub owner/repo or URL, if it may not be added yet) and installs it (`scope`:
@@ -110,6 +112,10 @@ export const CATALOG: Record<string, CatalogEntry> = {
     kind: "command", label: "Ollama", probe: cmd("ollama", ["--version"], "both"),
     detail: { missing: "Runs open models on this computer (the Models page downloads them and lets runs use them).", ok: "Runs open models on this computer: see the Models page." },
     install: { win: "winget install --id Ollama.Ollama -e", mac: "brew install --cask ollama-app", linux: "curl -fsSL https://ollama.com/install.sh | sh" },
+  },
+  whisper: {
+    kind: "whisper", label: "whisper.cpp",
+    detail: { missing: "Local dictation: the mic turns speech into text on this computer (Settings › Dictation picks it).", ok: "Local dictation: download its model in Settings › Dictation." },
   },
   "claude-plugin": { kind: "claude-plugin", label: "Claude Code plugin" },
   "claude-connector": {

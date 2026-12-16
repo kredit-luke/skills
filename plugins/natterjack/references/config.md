@@ -23,7 +23,8 @@ Running it on company infrastructure for people without a dev machine (hosted mo
   "issues": { "kind": "jira", "site": "acme.atlassian.net", "projects": ["ENG"], "implementStates": ["To Do"] },
   "codeHost": { "kind": "github", "ciRepos": ["acme/api", "acme/web"], "ciBranch": "main" },
   "brand": { "logo": "logo.svg", "logoAlt": "Acme", "favicon": "favicon.png" },
-  "copy": { "linksSub": "…", "searchExamples": ["deploy", "feature flags"], "askPlaceholder": "e.g. …" }
+  "copy": { "linksSub": "…", "searchExamples": ["deploy", "feature flags"], "askPlaceholder": "e.g. …" },
+  "dictation": { "words": ["Natterjack", "Acme", "Roam"] }
 }
 ```
 
@@ -55,6 +56,7 @@ Running it on company infrastructure for people without a dev machine (hosted mo
 | `codeHost.ciRepos` / `ciBranch` | `[]` / `main` | Repos (`owner/name`) that get a CI health dot. |
 | `brand.logo` / `favicon` | none | Files in `brand/`. Use a light logo: the sidebar is dark. No logo = the `name` as text. |
 | `brand/icon-192.png`, `icon-512.png`, `apple-touch-icon.png` | the SVG favicon, else neutral icons | The icon of the installed app (the dashboard installs as an app from the browser's address bar: see `how-it-works.md`). Square PNGs at those sizes (180×180 for `apple-touch-icon.png`, opaque, used on iPhone and iPad); no config needed, `brand/` is checked for them. Its name is `dashboard.title` and its colors come from `brand/theme.css`. |
+| `dictation.words` | none | Local dictation (Settings › Dictation › On this computer): the team's own words (product, customer and tool names, up to 60) given to whisper as its initial prompt so it spells them right. The mic's other engine, Chrome's, ignores them. Local dictation runs whisper.cpp on the dashboard's computer: Settings installs it (on Windows a pinned build checked against its SHA-256, in `~/.natterjack/whisper/bin`; on macOS Homebrew's `whisper-cpp`; on Linux, build it and put `whisper-server` on PATH) and downloads its model (base.en, or small.en on Apple silicon with 16 GB or more), checked against its published SHA-256. `whisper-server` listens on 127.0.0.1, starts on the first recording and stops after 10 minutes without one. Recordings are converted to 16 kHz WAV in the browser, sent to the dashboard, and held in memory only for that request. Machine page: `{ "use": "whisper" }`. Not on a hosted dashboard. |
 | `copy` | none | Wording overrides: `linksSub`, `docsSub`, `infrastructureSub`, `issuesSub`, `meetingsSub`, `standupSub`, `connectionsSub`, `searchExamples` (array), `askPlaceholder`. |
 | `roles` | Developer, Reader | The roles people pick from, in order: `{ "<id>": { label, description?, profile?, outputStyle?, hiddenPages?, hiddenSkills? } }`. See **Roles** below. With `roles` set, everyone is asked which is theirs (the Windows installer asks first; the dashboard asks on first start); without it nobody is asked. |
 | `profiles.reader` | `{ hiddenPages: ["apps", "workspaces"], hiddenSkills: [] }` | What every role on the **reader** profile hides (people who read and ask about the code but don't build or run it); each role adds its own. `hiddenPages`: nav routes (Home also drops the tiles of a hidden page: Apps up, Workspaces). `hiddenSkills`: project skills. Readers never get Implement. |

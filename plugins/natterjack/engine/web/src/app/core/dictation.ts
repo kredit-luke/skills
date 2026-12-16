@@ -1,8 +1,76 @@
 /**
- * Dictation, phase 1: Chrome's Web Speech API. Chrome sends the audio to Google and gives text
- * back as you speak. Edge has the same API but sends the audio to Microsoft, so it gets a disabled
- * mic that says to use Chrome; a browser without the API gets no mic at all.
+ * Dictation. Two engines, picked per browser in Settings › Dictation:
+ * - 'chrome': Chrome's Web Speech API. Chrome sends the audio to Google and gives text back as you
+ *   speak. Edge has the same API but sends the audio to Microsoft, so it gets a disabled mic that
+ *   says to use Chrome; a browser without the API gets no mic at all.
+ * - 'whisper': local whisper.cpp (server/src/whisper.ts). The page records (MediaRecorder),
+ *   converts it to 16 kHz mono WAV and sends it to this dashboard, which turns it into text on
+ *   this computer. Any browser with a microphone; the text comes when you stop.
  */
+
+export type DictationEngine = 'chrome' | 'whisper';
+/** This browser's engine (Settings › Dictation). */
+export const DICTATION_ENGINE_KEY = 'dash.dictation.engine';
+/** The longest local recording: about the most /api/transcribe takes. */
+export const WHISPER_MAX_MS = 5 * 60_000;
+/** The sample rate whisper wants. */
+export const WHISPER_RATE = 16_000;
+
+/** Can this browser record for local dictation? */
+export function canRecord(win: unknown = typeof window === 'undefined' ? undefined : window): boolean {
+  const w = win as { MediaRecorder?: unknown; navigator?: { mediaDevices?: { getUserMedia?: unknown } }; AudioContext?: unknown } | undefined;
+  return !!(w && w.MediaRecorder && w.navigator?.mediaDevices?.getUserMedia && w.AudioContext);
+}
+
+/** One channel from many: the average of them. */
+export function downmix(channels: Float32Array[]): Float32Array {
+  if (channels.length === 1) return channels[0];
+  const out = new Float32Array(channels[0].length);
+  for (const ch of channels) for (let i = 0; i < out.length; i++) out[i] += ch[i] / channels.length;
+  return out;
+}
+
+/** Samples (-1..1) as a 16-bit PCM mono WAV file. */
+export function encodeWav(samples: Float32Array, rate: number): ArrayBuffer {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buf);
+  const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const x = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return buf;
+}
+
+/** A recording (whatever MediaRecorder made: webm, ogg, mp4) as 16 kHz mono WAV, converted in the browser. */
+export async function toWav16k(recording: Blob): Promise<Blob> {
+  const ctx = new AudioContext();
+  let decoded: AudioBuffer;
+  try { decoded = await ctx.decodeAudioData(await recording.arrayBuffer()); } finally { void ctx.close(); }
+  const length = Math.max(1, Math.ceil(decoded.duration * WHISPER_RATE));
+  const off = new OfflineAudioContext(1, length, WHISPER_RATE);
+  const src = off.createBufferSource();
+  // Mixed down first so the resampler sees one channel.
+  const mono = off.createBuffer(1, decoded.length, decoded.sampleRate);
+  mono.copyToChannel(downmix(Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i))) as Float32Array<ArrayBuffer>, 0);
+  src.buffer = mono;
+  src.connect(off.destination);
+  src.start();
+  const out = await off.startRendering();
+  return new Blob([encodeWav(out.getChannelData(0), WHISPER_RATE)], { type: 'audio/wav' });
+}
+
+/** What a getUserMedia failure means to the person. */
+export function recordError(e: unknown): string {
+  const name = (e as { name?: string })?.name || '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'The microphone is blocked: allow it from the icon in the address bar.';
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone found.';
+  return `Couldn't record: ${(e as Error)?.message || name || e}`;
+}
 
 /** 'chrome': the mic works. 'not-chrome': the API is there but it isn't Chrome. 'none': no mic. */
 export type DictationSupport = 'chrome' | 'not-chrome' | 'none';

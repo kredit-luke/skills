@@ -8,6 +8,7 @@ import { DataService } from '../../core/data.service';
 import { ToastService } from '../../core/toast.service';
 import { bytes } from '../../core/util';
 import { PageHeaderComponent } from '../../shared/page-header.component';
+import { DictationSettingsComponent } from './dictation-settings.component';
 import { RemoteLinkComponent } from './remote-link.component';
 import { SessionFoldersComponent } from './session-folders.component';
 
@@ -21,7 +22,7 @@ interface NumberRow { key: LimitKey; label: string; help: string; min: number; m
  */
 @Component({
   selector: 'dash-settings',
-  imports: [PageHeaderComponent, NgTemplateOutlet, RemoteLinkComponent, RouterLink, SessionFoldersComponent],
+  imports: [PageHeaderComponent, NgTemplateOutlet, DictationSettingsComponent, RemoteLinkComponent, RouterLink, SessionFoldersComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './settings.component.scss',
   template: `
@@ -183,6 +184,8 @@ interface NumberRow { key: LimitKey; label: string; help: string; min: number; m
           </div>
         </div>
       </div>
+
+      <dash-dictation-settings />
 
       <div class="panel">
         <div class="panel-h"><h2>Attachments</h2><span class="ty">{{ size(s.attachments.bytes) }} in {{ s.attachments.runs }} run{{ s.attachments.runs === 1 ? '' : 's' }}</span></div>

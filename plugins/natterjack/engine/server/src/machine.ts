@@ -35,6 +35,7 @@ import { agentStatuses } from "./agents/index.ts";
 import { NOT_HOSTED } from "./hosted.ts";
 import { statusAccount } from "./github-login.ts";
 import { hardware } from "./hardware.ts";
+import { findWhisperServer, whisperInstallCommand } from "./whisper.ts";
 import { googleDirectoryCheck } from "./people/google-login.ts";
 import { pluginState } from "./plugin-skills.ts";
 
@@ -557,6 +558,18 @@ class Machine {
           detail: !a.installed ? detail.missing || "" : a.signedIn ? detail.ok || "Signed in." : "Installed but not signed in.",
           install: !a.installed ? installFor(s.install, vars) : a.signedIn ? undefined : signIn,
           fix: fixOf(),
+        };
+      }
+
+      case "whisper": {
+        // Install comes from whisper.ts (a pinned, hash-checked build on Windows; Homebrew on macOS), not the catalog.
+        const exe = findWhisperServer();
+        return {
+          ...base, label,
+          status: exe ? "ok" : absent,
+          detail: exe ? detail.ok || "" : detail.missing || "",
+          install: exe ? undefined : installFor({ win: whisperInstallCommand(undefined, "win32"), mac: whisperInstallCommand(undefined, "darwin"), linux: null }, vars),
+          fix: exe || whisperInstallCommand() ? fixOf() : fixOf("Build whisper.cpp (github.com/ggml-org/whisper.cpp) and put whisper-server on PATH."),
         };
       }
 
