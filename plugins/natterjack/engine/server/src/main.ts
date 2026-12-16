@@ -2787,7 +2787,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     try { bot = bots.save(input); } catch (e) { throw httpError(400, (e as Error).message); }
     // A new or changed Jira search reads its baseline now, so the page shows what it finds (or why it can't).
     const saved = bots.get(bot.id);
-    if (saved && bot.jira && jiraTriggers.isOn(saved)) await jiraTriggers.check(saved.bot);
+    if (!bot.jira) jiraTriggers.forget(bot.id);
+    else if (saved && jiraTriggers.isOn(saved)) await jiraTriggers.check(saved.bot);
     return sendJson(res, { ...botsChanged(), bot });
   }
   if (p === "/api/bots/icon-generate") {

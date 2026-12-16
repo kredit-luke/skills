@@ -71,6 +71,8 @@ export class JiraTriggers {
   opts: JiraTriggerOptions;
   private state: Record<string, TriggerState>;
   private ticking = false;
+  /** Each bot's latest check: an older one still in flight (a save's check racing a tick's) drops its result. */
+  private seq = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
 
   constructor(file: string, opts: JiraTriggerOptions) {
@@ -94,11 +96,22 @@ export class JiraTriggers {
 
   /** Turn a bot's trigger on or off here. Turning it on starts afresh (no run for what changed while it was off). */
   setOn(id: string, on: boolean) {
-    const st = this.st(id);
-    st.on = on;
+    this.st(id).on = on;
+    this.forget(id);
+  }
+
+  /**
+   * Drop a bot's baseline (its search was removed, or turned off or on), keeping whether it's on
+   * here: the next search starts afresh. A check still in flight for it doesn't write back.
+   */
+  forget(id: string) {
+    const st = this.state[id];
+    this.seq.set(id, (this.seq.get(id) || 0) + 1);
+    if (!st) return;
     delete st.jql;
     st.seen = {};
     st.error = null;
+    st.count = null;
     this.save();
   }
 
@@ -110,9 +123,14 @@ export class JiraTriggers {
   }
 
   start() {
-    this.timer = setInterval(() => { void this.tick(); }, TICK_MS);
+    this.timer = setInterval(() => { void this.safeTick(); }, TICK_MS);
     this.timer.unref();
-    setTimeout(() => { void this.tick(); }, 15_000).unref();
+    setTimeout(() => { void this.safeTick(); }, 15_000).unref();
+  }
+
+  /** What the timers run: a failure (the ledger can't be written) is logged, never an unhandled rejection. */
+  safeTick(): Promise<void> {
+    return this.tick().catch((e) => console.error(`Bot Jira triggers: ${(e as Error).message || e}`));
   }
 
   stop() { if (this.timer) clearInterval(this.timer); }
@@ -128,6 +146,8 @@ export class JiraTriggers {
       let pruned = false;
       for (const id of Object.keys(this.state)) if (!ids.has(id)) { delete this.state[id]; pruned = true; }
       if (pruned) this.save();
+      // A bot whose search was taken out (a save, or an edited team file): re-adding it starts afresh.
+      for (const b of all) if (!b.bot.jira && this.state[b.bot.id]?.jql !== undefined) this.forget(b.bot.id);
       for (const b of all) {
         if (b.problem || !this.isOn(b)) continue;
         const st = this.state[b.bot.id];
@@ -143,16 +163,22 @@ export class JiraTriggers {
   /** Run one bot's search now, and start a run if something's new or changed. */
   async check(bot: Bot): Promise<void> {
     const jql = bot.jira!.jql;
+    const mine = (this.seq.get(bot.id) || 0) + 1;
+    this.seq.set(bot.id, mine);
+    // A newer check (or a forget) started meanwhile, or the bot's search is no longer this one: this result is stale.
+    const stale = () => this.seq.get(bot.id) !== mine || this.opts.bots().find((b) => b.bot.id === bot.id)?.bot.jira?.jql !== jql;
     let res: { issues: FoundIssue[]; truncated: boolean };
     try {
       res = await this.opts.search(jql, JIRA_TRIGGER_LIMIT);
     } catch (e) {
+      if (stale()) return;
       const st = this.st(bot.id);
       st.checkedAt = new Date(this.now()).toISOString();
       st.error = (e as Error).message || String(e);
       this.save();
       return;
     }
+    if (stale()) return;
     const st = this.st(bot.id);
     st.checkedAt = new Date(this.now()).toISOString();
     st.error = null;

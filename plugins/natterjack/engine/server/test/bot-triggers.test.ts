@@ -190,6 +190,69 @@ test("a team bot's trigger is off until you turn it on, which starts afresh; a b
   assert.equal(broken.t.view({ bot: checkBot({ id: "b", name: "B", instructions: "x" }), source: "personal", problem: null }), null);
 });
 
+test("an older check still in flight when the JQL changed doesn't overwrite the new baseline", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const list: TriggerBot[] = [{ bot: watcher, source: "personal", problem: null }];
+  const fired: string[] = [];
+  const file = path.join(fs.mkdtempSync(path.join(TMP, "s-")), "bot-triggers.json");
+  const t = new JiraTriggers(file, {
+    bots: () => list,
+    search: async (jql) => {
+      if (jql === "assignee = currentUser()") { await gate; return { issues: [issue("OLD-1", "t1")], truncated: false }; }
+      return { issues: [issue("NEW-1", "t1")], truncated: false };
+    },
+    fire: (_b, prompt) => { fired.push(prompt); return `run-${fired.length}`; },
+    busy: () => null,
+  });
+  const slow = t.check(watcher); // a tick's check on the old JQL
+  const newer = { ...watcher, jira: { jql: "project = NEW", everyMinutes: 5 } };
+  list[0] = { ...list[0], bot: newer };
+  await t.check(newer); // the save's check: the new baseline
+  release();
+  await slow;
+  const saved = JSON.parse(fs.readFileSync(file, "utf-8"))["jira-watch"];
+  assert.equal(saved.jql, "project = NEW");
+  assert.deepEqual(Object.keys(saved.seen), ["NEW-1"]);
+  // The next check on the new JQL is a normal one: nothing new, no run.
+  await t.check(newer);
+  assert.equal(fired.length, 0);
+});
+
+test("taking the search out forgets the baseline (whether it's on stays), so adding it back starts afresh", async () => {
+  const r = rig({ source: "team" });
+  r.t.setOn("jira-watch", true);
+  r.set([issue("ENG-1", "t1")]);
+  await r.t.tick();
+  const plain = checkBot({ id: "jira-watch", name: "Jira watch", instructions: "x" });
+  r.list[0] = { ...r.list[0], bot: plain };
+  await r.t.tick();
+  r.list[0] = { ...r.list[0], bot: watcher };
+  r.set([issue("ENG-1", "t2"), issue("ENG-9", "t1")]);
+  r.later(5);
+  await r.t.tick();
+  assert.equal(r.fired.length, 0, "changes made while it had no search don't fire");
+  assert.equal(r.t.view(r.list[0])!.on, true);
+  r.set([issue("ENG-1", "t3"), issue("ENG-9", "t1")]);
+  r.later(5);
+  await r.t.tick();
+  assert.equal(r.fired.length, 1);
+});
+
+test("a ledger that can't be written is logged, not an unhandled rejection", async () => {
+  const file = path.join(fs.mkdtempSync(path.join(TMP, "s-")), "bot-triggers.json");
+  const t = new JiraTriggers(file, { bots: () => [{ bot: watcher, source: "personal", problem: null }], search: async () => ({ issues: [], truncated: false }), fire: () => "x", busy: () => null, now: () => clock });
+  let clock = Date.parse("2026-12-16T09:00:00Z");
+  (t as any).save = () => { throw new Error("EROFS: read-only file system"); };
+  await assert.rejects(() => t.tick(), /EROFS/);
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (m: string) => { logged.push(m); };
+  clock += 10 * 60_000;
+  try { await t.safeTick(); } finally { console.error = error; }
+  assert.deepEqual(logged, ["Bot Jira triggers: EROFS: read-only file system"]);
+});
+
 test("jiraTriggerPrompt says when the list was cut off", () => {
   assert.match(jiraTriggerPrompt(watcher, [issue("ENG-1", "t")], [], true), new RegExp(`Only the ${JIRA_TRIGGER_LIMIT} most recently updated`));
 });
@@ -210,6 +273,9 @@ test("JiraTracker.search: newest-updated first unless the JQL orders itself, and
   assert.deepEqual(res, { issues: [{ key: "ENG-7", title: "Waiting", state: "Blocked", updated: "2026-12-16T09:00:00.000+0000", url: "https://acme.atlassian.net/browse/ENG-7" }], truncated: true });
   await jira.search("project = ENG order by created", 10);
   assert.equal(asked[1].body.jql, "project = ENG order by created");
+  // "order by" inside a quoted value isn't an ordering clause.
+  await jira.search('summary ~ "order by"', 10);
+  assert.equal(asked[2].body.jql, '(summary ~ "order by") ORDER BY updated DESC');
   const none = new JiraTracker(fs.mkdtempSync(path.join(TMP, "ledger-")), { kind: "jira", site: "acme.atlassian.net", projects: [] } as any);
   await assert.rejects(() => none.search("x", 5), /Jira isn't connected/);
 });

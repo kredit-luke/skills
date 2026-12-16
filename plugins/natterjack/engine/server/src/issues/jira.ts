@@ -411,7 +411,9 @@ class JiraTracker implements IssueTracker {
     const cred = this._auth();
     if (!cred || !this.site) throw new Error("Jira isn't connected.");
     // Newest change first, so a cut-off list drops the quiet ones (a query's own ORDER BY wins).
-    const jql = /\border\s+by\b/i.test(query) ? query : `${query.trim() ? `(${query}) ` : ""}ORDER BY updated DESC`;
+    // ORDER BY outside quoted values ("summary ~ \"order by\"" has none).
+    const unquoted = query.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+    const jql = /\border\s+by\b/i.test(unquoted) ? query : `${query.trim() ? `(${query}) ` : ""}ORDER BY updated DESC`;
     const res = await this._get(cred, "/rest/api/3/search/jql", { jql, fields: ["summary", "status", "updated"], maxResults: limit });
     const issues = (res.issues || []).slice(0, limit).map((n: any) => {
       const f = n.fields || {};
