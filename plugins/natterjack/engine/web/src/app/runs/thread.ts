@@ -429,6 +429,56 @@ function mapStatus(s: string): AgentStatus {
   return 'running';
 }
 
+/** Back-to-back tool calls folded into one row on the run page ("12 steps · Bash ×10, Read ×2"). */
+export interface StepGroup {
+  kind: 'steps';
+  /** 'steps:' + the first call's id: stable while the group grows, so its open state survives live updates. */
+  key: string;
+  tools: ToolItem[];
+}
+export type ViewItem = ThreadItem | StepGroup;
+
+/** A background task stays its own row, so its live status ("bg running") stays in view. Edits group (their diffs open inside). */
+const groupable = (it: ThreadItem): it is ToolItem => it.kind === 'tool' && !it.bgStatus;
+
+/**
+ * Folds each run of `min` or more consecutive groupable tool calls into one StepGroup, so the
+ * transcript reads as the agent's messages with a step row between them. Everything else
+ * (messages, edits, background tasks, agent cards) keeps its place. One pass, O(n).
+ */
+export function groupSteps(items: readonly ThreadItem[], min = 2): ViewItem[] {
+  const out: ViewItem[] = [];
+  let run: ToolItem[] = [];
+  const flush = () => {
+    if (run.length >= min) out.push({ kind: 'steps', key: 'steps:' + run[0].id, tools: run });
+    else out.push(...run);
+    run = [];
+  };
+  for (const it of items) {
+    if (groupable(it)) { run.push(it); continue; }
+    flush();
+    out.push(it);
+  }
+  flush();
+  return out;
+}
+
+/** "Bash ×10, Read ×2": a step group's tools by name, most used first. */
+export function stepKinds(tools: readonly ToolItem[]): string {
+  const n = new Map<string, number>();
+  for (const t of tools) { const name = shortToolName(t.name); n.set(name, (n.get(name) || 0) + 1); }
+  return [...n].sort((a, b) => b[1] - a[1]).map(([name, c]) => (c > 1 ? `${name} ×${c}` : name)).join(', ');
+}
+
+/** "mcp__atlassian__searchJiraIssuesUsingJql" → "atlassian searchJiraIssuesUsingJql"; other names as they are. */
+export function shortToolName(name: string): string {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? `${m[1].replace(/^claude_ai_/, '')} ${m[2]}` : name;
+}
+
+/** What a step group's header says the call is: its label, or its (short) name when it has none (e.g. an MCP call). */
+export function stepLabel(t: ToolItem): string { return t.label || shortToolName(t.name); }
+
 /** Count items (tool rows, nested agents' rows) for a card's "N steps". */
 export function countSteps(c: AgentCard): number {
   return Math.max(c.steps, c.toolUses);

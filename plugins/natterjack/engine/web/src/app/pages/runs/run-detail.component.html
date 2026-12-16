@@ -99,34 +99,17 @@
             </div>
           </div>
         }
+        <!-- The watch lives in the Watching tab; a command waiting for your approval also shows here, so it's never out of sight. -->
         @if (r.watch; as w) {
-          @if (!w.endedAt) {
+          @if (!w.endedAt && w.approval === 'pending' && !r.remote) {
             <div class="info-note watch-note" [class.needs-you]="w.approval === 'pending' && !r.remote">
-              <span><b>{{ watchTitle() }}.</b>
-                @if (w.kind === 'check') { <code class="watch-cmd">{{ w.command }}</code> }
-                @if (w.approval === 'pending') { The dashboard runs this command every {{ w.everyMinutes }} min and resumes this run {{ w.until === 'success' ? 'once it succeeds' : 'when its output changes' }}. Nothing runs until you approve it: check it only reads. }
-                @else if (r.status === 'succeeded') {
-                  Next {{ w.kind === 'every' ? 'wake-up' : 'check' }} {{ countdown(w.nextCheckAt) }}, every {{ w.everyMinutes }} min;
-                  @if (w.kind === 'every') { this run resumes each time. }
-                  @else if (w.kind === 'check') { this run resumes {{ w.until === 'success' ? 'once the command succeeds' : 'when its output changes' }}. }
-                  @else { this run resumes when something changes. }
-                }
-                @else { Paused while the run is {{ st()!.label.toLowerCase() }}; it carries on once the last turn ends fine. }
-                @if (w.lastChange) { Last {{ w.kind === 'every' ? 'wake-up' : 'change' }} {{ rel(w.lastChangeAt) }}: {{ w.lastChange }}. }
-                @if (w.wakes) { Woken {{ w.wakes }}×. }
-                @if (w.quiet) { Nothing to do the last {{ w.quiet }} {{ w.quiet === 1 ? 'time' : 'times' }}. }
-                Ends {{ rel(w.expiresAt) }}.
-                @if (w.error) { <span class="watch-err">{{ w.error }}</span> }
+              <span><b>Claude wants to watch a command.</b> <code class="watch-cmd">{{ w.command }}</code>
+                The dashboard runs it every {{ w.everyMinutes }} min and resumes this run {{ w.until === 'success' ? 'once it succeeds' : 'when its output changes' }}. Nothing runs until you approve it: check it only reads.</span>
+              <span class="watch-acts">
+                <button class="btn sm primary" (click)="approveWatch()">Approve and start</button>
+                <button class="btn sm" (click)="stopWatch()">Stop</button>
               </span>
-              @if (!r.remote) {
-                <span class="watch-acts">
-                  @if (w.approval === 'pending') { <button class="btn sm primary" (click)="approveWatch()">Approve and start</button> }
-                  <button class="btn sm" (click)="stopWatch()">{{ w.kind === 'github-pr' ? 'Stop watching' : 'Stop' }}</button>
-                </span>
-              }
             </div>
-          } @else if (w.endReason) {
-            <div class="hint">{{ w.kind === 'github-pr' ? 'PR watch' : w.kind === 'every' ? 'Loop' : 'Check' }} ended {{ rel(w.endedAt) }}: {{ w.endReason }}</div>
           }
         }
         @if (r.routineProposal; as p) {
@@ -244,15 +227,16 @@
         @if (!r.remote) {
           <button type="button" role="tab" [class.on]="view() === 'changes'" [attr.aria-selected]="view() === 'changes'" (click)="tab.set('changes')">Changes @if (changedFiles()) { <span class="n">{{ changedFiles() }}</span> }</button>
         }
-        @if (!r.remote && maps().length) {
-          <button type="button" role="tab" [class.on]="view() === 'map'" [attr.aria-selected]="view() === 'map'" (click)="tab.set('map')" title="A map of what this run changed: the happy path, its edge cases and errors, and which have tests">Map</button>
+        @if (!r.remote) {
+          <button type="button" role="tab" [class.on]="view() === 'map'" [attr.aria-selected]="view() === 'map'" (click)="tab.set('map')" title="A map of what this run changed: the happy path, its edge cases and errors, and which have tests">Map @if (maps().length > 1) { <span class="n">{{ maps().length }}</span> }</button>
         }
         @if (workWs() && !api.hosted() && !r.remote) {
           <button type="button" role="tab" [class.on]="view() === 'apps'" [attr.aria-selected]="view() === 'apps'" (click)="tab.set('apps')">Apps @if (appsBadge(); as b) { <span class="n" [class.up]="b.up">{{ b.text }}</span> }</button>
         }
-        @if (!r.remote && outputs().length) {
-          <button type="button" role="tab" [class.on]="view() === 'files'" [attr.aria-selected]="view() === 'files'" (click)="tab.set('files')" title="Files this run made for you (its outputs folder)">Files <span class="n">{{ outputs().length }}</span></button>
+        @if (!r.remote) {
+          <button type="button" role="tab" [class.on]="view() === 'files'" [attr.aria-selected]="view() === 'files'" (click)="tab.set('files')" title="Files this run made for you (its outputs folder)">Files @if (outputs().length) { <span class="n">{{ outputs().length }}</span> }</button>
         }
+        <button type="button" role="tab" [class.on]="view() === 'watch'" [attr.aria-selected]="view() === 'watch'" (click)="tab.set('watch')" title="The pull requests, command or loop this run is watching">Watching @if (watchBadge(); as b) { <span class="n" [class.up]="b.live" [class.alert]="b.alert">{{ b.text }}</span> }</button>
       </div>
     </div>
     @if (view() === 'issue' && issue(); as iss) {
@@ -268,10 +252,32 @@
       <dash-workspace-apps class="tab-body apps-tab" [workspace]="w" [toolbar]="true" />
     }
     @if (view() === 'map') {
-      <dash-run-map [runId]="r.id" [maps]="maps()" />
+      @if (maps().length) {
+        <dash-run-map [runId]="r.id" [maps]="maps()" />
+      } @else {
+        <div class="tab-body"><div class="empty-tab">
+          <b>No change map yet</b>
+          <p>A change map walks through what this run changed: the happy path step by step through the files it touched,
+            with the edge cases and errors branching off, and which of them have tests.</p>
+          <p>It appears here once the run writes one to its outputs folder: <code>/multirepo:implement</code> makes one for its PRs,
+            or reply with <code>/multirepo:change-map</code> to map the changes so far.</p>
+        </div></div>
+      }
     }
     @if (view() === 'files') {
-      <dash-run-outputs class="tab-body" [runId]="r.id" [files]="outputs()" />
+      @if (outputs().length) {
+        <dash-run-outputs class="tab-body" [runId]="r.id" [files]="outputs()" />
+      } @else {
+        <div class="tab-body"><div class="empty-tab">
+          <b>No files yet</b>
+          <p>Files this run makes for you to keep (reports, PDFs, spreadsheets, exports) are listed here to download.
+            Claude writes them to the run's outputs folder; anything it puts anywhere else stays in the workspace and shows under Changes.</p>
+          <p>Ask for one, e.g. "export that as a spreadsheet".</p>
+        </div></div>
+      }
+    }
+    @if (view() === 'watch') {
+      <dash-run-watch class="tab-body" [run]="r" [now]="now()" (approve)="approveWatch()" (stop)="stopWatch()" />
     }
     <div class="transcript" #transcript (scroll)="onScroll()" [hidden]="view() !== 'transcript'" [class.loading]="backlogLoading()" [attr.aria-busy]="backlogLoading()">
       @if (backlogLoading()) {
@@ -279,7 +285,7 @@
       }
       <!-- Hidden, not removed, while the backlog loads: it lays out, so the box can be at its end when shown. -->
       <div class="transcript-body" #transcriptBody [class.loading]="backlogLoading()">
-        <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: thread().items }" />
+        <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: thread().items, live: true }" />
         @if (!thread().items.length && !backlogLoading()) {
           <div class="empty">{{ r.status === 'running' ? 'Starting…' : 'No transcript recorded.' }}</div>
         }
@@ -304,8 +310,10 @@
   <div class="panel"><div class="empty" style="padding:3rem">Loading…</div></div>
 }
 
-<ng-template #itemsTpl let-items>
-  @for (it of items; track it.key) {
+<!-- live: these items can still be running (the transcript, or a subagent that is): only then does the last one show a spinner. -->
+<ng-template #itemsTpl let-items let-tplLive="live">
+  @for (it of items | stepGroups; track it.key; let lastIt = $last) {
+    @let itLive = tplLive && lastIt;
     @switch (it.kind) {
       @case ('text') { <div class="ev text md tight" [innerHTML]="it.text | md:'paths' | trustedHtml"></div> }
       @case ('sys') { <div class="ev sys">{{ it.text }}</div> }
@@ -326,18 +334,24 @@
         </div>
         }
       }
-      @case ('tool') {
-        <div class="ev tool" [class.err]="it.isError" [class.open]="isOpen(it.key)" (click)="toggle(it.key)">
-          <div class="tl"><span class="mk">{{ !it.done ? (active() ? '…' : '·') : it.isError ? '✕' : '✓' }}</span><b>{{ it.name }}</b> <span class="lb">{{ it.label }}</span>
-            @if (toolStat(it.name, it.input); as s) { <span class="es">{{ s }}</span> }
-            @if (it.bgStatus) { <span class="tag" [class.amber]="it.bgStatus === 'killed' || it.bgStatus === 'failed'">bg {{ it.bgStatus }}</span> }</div>
+      @case ('tool') { <ng-container *ngTemplateOutlet="toolTpl; context: { $implicit: it, live: itLive }" /> }
+      @case ('steps') {
+        <!-- Back-to-back tool calls as one row; the rows themselves are only built once it's opened. -->
+        @let g = stepInfo(it.tools, itLive);
+        <div class="ev steps" [class.open]="isOpen(it.key)" [class.err]="g.failed">
+          <button type="button" class="steps-h" [attr.aria-expanded]="isOpen(it.key)" (click)="toggle(it.key)">
+            <span class="arrow" [class.open]="isOpen(it.key)" aria-hidden="true">&#9654;</span>
+            @if (g.running) { <span class="spin" aria-hidden="true"></span> } @else { <span class="mk">{{ g.pending ? '·' : '✓' }}</span> }
+            <b>{{ it.tools.length }} steps</b>
+            <span class="kinds">{{ g.kinds }}</span>
+            @if (g.edits) { <span class="es" title="Lines added and removed by this group's edits">{{ g.edits }}</span> }
+            @if (g.failed) { <span class="failed">{{ g.failed }} failed</span> }
+            <span class="last" [class.live]="g.running" [title]="g.last">{{ g.running ? 'now: ' : 'last: ' }}{{ g.last }}</span>
+          </button>
           @if (isOpen(it.key)) {
-            @if (toolDiff(it.name, it.input); as d) {
-              <div class="edit-diff" (click)="$event.stopPropagation()"><dash-diff [diff]="d" /></div>
-              @if (it.isError || !it.done) { <div class="out" (click)="$event.stopPropagation()">{{ it.output ?? '(not applied yet)' }}</div> }
-            } @else {
-              <div class="out" (click)="$event.stopPropagation()">{{ it.output ?? '(no output yet)' }}</div>
-            }
+            <div class="steps-b">
+              @for (t of it.tools; track t.key) { <ng-container *ngTemplateOutlet="toolTpl; context: { $implicit: t, live: itLive }" /> }
+            </div>
           }
         </div>
       }
@@ -362,7 +376,7 @@
           @if (isOpen(it.key)) {
             <div class="agent-b">
               @if (c.prompt) { <details class="instr" #instr><summary (click)="instr.open || stopFollowing()">Instructions</summary><div class="prompt-box">{{ c.prompt }}</div></details> }
-              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: c.items }" />
+              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: c.items, live: c.status === 'running' || c.status === 'starting' }" />
               @if (!c.items.length) { <div class="empty">No steps recorded{{ c.status === 'running' ? ' yet' : '' }}.</div> }
             </div>
           }
@@ -370,4 +384,21 @@
       }
     }
   }
+</ng-template>
+
+<!-- live: the row is the transcript's last item, so an unfinished step may still be running (one left over from a cancelled turn is not). -->
+<ng-template #toolTpl let-it let-live="live">
+  <div class="ev tool" [class.err]="it.isError" [class.open]="isOpen(it.key)" (click)="toggle(it.key)">
+    <div class="tl"><span class="mk">{{ !it.done ? (active() && live ? '…' : '·') : it.isError ? '✕' : '✓' }}</span><b>{{ it.name }}</b> <span class="lb">{{ it.label }}</span>
+      @if (toolStat(it.name, it.input); as s) { <span class="es">{{ s }}</span> }
+      @if (it.bgStatus) { <span class="tag" [class.amber]="it.bgStatus === 'killed' || it.bgStatus === 'failed'">bg {{ it.bgStatus }}</span> }</div>
+    @if (isOpen(it.key)) {
+      @if (toolDiff(it.name, it.input); as d) {
+        <div class="edit-diff" (click)="$event.stopPropagation()"><dash-diff [diff]="d" /></div>
+        @if (it.isError || !it.done) { <div class="out" (click)="$event.stopPropagation()">{{ it.output ?? '(not applied yet)' }}</div> }
+      } @else {
+        <div class="out" (click)="$event.stopPropagation()">{{ it.output ?? '(no output yet)' }}</div>
+      }
+    }
+  </div>
 </ng-template>

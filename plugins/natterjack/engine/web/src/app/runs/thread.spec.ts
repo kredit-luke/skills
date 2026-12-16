@@ -2,7 +2,40 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { STRIP_COLLAPSE_AT, buildThread, isOpenModel, openModelSummary, stripAgents, stripQuestion, stripSummary, toolLabel, type AgentCard, type AgentStatus, type ThreadItem } from './thread';
+import { STRIP_COLLAPSE_AT, buildThread, groupSteps, isOpenModel, openModelSummary, shortToolName, stepKinds, stepLabel, stripAgents, stripQuestion, stripSummary, toolLabel, type AgentCard, type AgentStatus, type ThreadItem, type ToolItem } from './thread';
+
+describe('groupSteps', () => {
+  const tool = (id: string, name = 'Bash', extra: Partial<ToolItem> = {}): ToolItem =>
+    ({ kind: 'tool', key: 'tool:' + id, id, name, label: id, input: {}, output: null, isError: false, done: true, ...extra });
+  const text = (k: string): ThreadItem => ({ kind: 'text', key: k, text: k });
+
+  it('folds back-to-back calls into one group keyed by the first call, and keeps messages in place', () => {
+    const v = groupSteps([text('a'), tool('1'), tool('2'), tool('3', 'Read'), text('b')]);
+    expect(v.map((i) => i.kind)).toEqual(['text', 'steps', 'text']);
+    const g = v[1];
+    expect(g.kind === 'steps' && g.key).toBe('steps:1');
+    expect(g.kind === 'steps' && g.tools.map((t) => t.id)).toEqual(['1', '2', '3']);
+  });
+
+  it('leaves a lone call as its own row', () => {
+    expect(groupSteps([text('a'), tool('1'), text('b')]).map((i) => i.kind)).toEqual(['text', 'tool', 'text']);
+  });
+
+  it('groups edits with the rest, but keeps a background task out, splitting the run around it', () => {
+    const v = groupSteps([tool('1'), tool('e', 'Edit'), tool('2'), tool('bg', 'Bash', { bgStatus: 'running' }), tool('3'), tool('w', 'Write')]);
+    expect(v.map((i) => (i.kind === 'steps' ? 'steps(' + i.tools.length + ')' : i.kind))).toEqual(['steps(3)', 'tool', 'steps(2)']);
+  });
+
+  it('keeps the key while a live group grows', () => {
+    const before = groupSteps([tool('1'), tool('2')]);
+    const after = groupSteps([tool('1'), tool('2'), tool('3', 'Bash', { done: false })]);
+    expect(before[0].key).toBe(after[0].key);
+  });
+
+  it('summarises the tool mix, most used first', () => {
+    expect(stepKinds([tool('1', 'Read'), tool('2'), tool('3'), tool('4', 'Grep')])).toBe('Bash ×2, Read, Grep');
+  });
+});
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) =>
@@ -380,5 +413,16 @@ describe('subagent model (smart routing)', () => {
     ]);
     expect(t.agents[0].model).toBe('');
     expect(isOpenModel('')).toBe(false);
+  });
+});
+
+describe('step group names', () => {
+  const t = (name: string, label = ''): ToolItem => ({ kind: 'tool', key: 'tool:' + name, id: name, name, label, input: {}, output: null, isError: false, done: true });
+  it('shortens MCP tool names and falls back to them when a call has no label', () => {
+    expect(shortToolName('mcp__atlassian__searchJiraIssuesUsingJql')).toBe('atlassian searchJiraIssuesUsingJql');
+    expect(shortToolName('mcp__claude_ai_Slack__slack_send_message')).toBe('Slack slack_send_message');
+    expect(stepLabel(t('mcp__atlassian__getJiraIssue'))).toBe('atlassian getJiraIssue');
+    expect(stepLabel(t('Bash', 'List files'))).toBe('List files');
+    expect(stepKinds([t('Read'), t('mcp__atlassian__getJiraIssue')])).toBe('Read, atlassian getJiraIssue');
   });
 });

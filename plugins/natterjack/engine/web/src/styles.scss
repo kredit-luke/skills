@@ -78,6 +78,30 @@ a { color: var(--link); }
 .md code.md-path:hover, .md code.md-path:focus-visible { text-decoration-style: solid; }
 .ticket-strip .plan-btn { margin-left: auto; white-space: nowrap; } /* run page: the Factory plan; here because run-detail's styles are at their budget */
 .side-nav .grp { font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--on-brand-soft); opacity: .7; padding: 12px 10px 4px; }
+/* A heading with AI's Advanced button on its right. */
+.side-nav .grp-row { display: flex; align-items: flex-end; }
+.side-nav .grp-row .grp { flex: 1; }
+.side-nav .nav-adv {
+  display: flex; align-items: center; gap: 5px; margin: 0 2px 2px 0; padding: 2px 7px; border: 1px solid transparent; border-radius: var(--r-sm);
+  background: none; cursor: pointer; font: inherit; font-size: 11.5px; color: var(--on-brand-soft); opacity: .8; position: relative;
+}
+.side-nav .nav-adv:hover, .side-nav .nav-adv.on { opacity: 1; color: var(--on-brand); border-color: var(--brand-line); background: rgba(255,255,255,.05); }
+.side-nav .nav-adv.active { opacity: 1; color: var(--on-brand); border-color: var(--ok); }
+.side-nav .nav-adv .lbl-t { flex: none; }
+.side-nav a.nav-bot { padding: 6px 10px 6px 22px; font-size: 13px; }
+.side-nav a.nav-bot .av { border-radius: 5px; }
+.side-nav a.nav-bot-more { padding: 3px 10px 3px 50px; font-size: 12px; opacity: .75; }
+/* AI's Advanced panel: fixed beside the sidebar (the sidebar scrolls, so it would clip it). */
+.adv-panel { position: fixed; z-index: 60; width: 440px; max-width: calc(100vw - 80px); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); padding: 10px; }
+.adv-panel .adv-h { font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-soft); padding: 2px 8px 8px; }
+.adv-panel .adv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.adv-panel a { display: flex; gap: 10px; align-items: flex-start; padding: 8px; border-radius: var(--r-sm); color: var(--ink); text-decoration: none; }
+.adv-panel a:hover, .adv-panel a:focus-visible { background: var(--paper); }
+.adv-panel a.active { background: var(--paper-2); }
+.adv-panel a dash-icon { margin-top: 2px; color: var(--brand-700); flex: none; }
+.adv-panel .adv-t { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: 13px; }
+.adv-panel .adv-d { flex-basis: 100%; font-size: 11.5px; color: var(--ink-soft); line-height: 1.35; }
+.adv-panel .pill { font-family: var(--font-mono); font-size: 10px; border-radius: var(--r-pill); padding: 0 5px; background: var(--risk); color: #fff; }
 .side-nav .nav-more {
   display: flex; align-items: center; gap: 11px; padding: 4px 10px; border: 0; border-radius: var(--r-sm); background: none; cursor: pointer;
   font: inherit; font-size: 12px; color: var(--on-brand-soft); opacity: .75; text-align: left;
@@ -109,7 +133,10 @@ a { color: var(--link); }
   .sidebar { padding: 14px 8px; align-items: center; }
   .sidebar .brand-label, .side-nav .lbl-t, .search-trigger span, .search-trigger kbd, .side-foot .txt, .side-nav .grp { display: none; }
   .sidebar .brand img { height: 18px; width: 40px; object-fit: cover; object-position: left; }
-  .side-nav a, .side-nav .nav-more { justify-content: center; padding: 9px; }
+  .side-nav a, .side-nav .nav-more, .side-nav a.nav-bot { justify-content: center; padding: 9px; }
+  .side-nav .grp-row { justify-content: center; margin-top: 8px; }
+  .side-nav .nav-adv { margin: 0; padding: 6px 9px; }
+  .side-nav a.nav-bot-more { display: none; }
   .side-nav .pill { position: absolute; top: 1px; right: 0; font-size: 9px; padding: 0 4px; line-height: 14px; }
   .search-trigger { justify-content: center; padding: 8px; }
   .side-nav a.active::before { left: -8px; }
@@ -331,10 +358,6 @@ mark { background: #FFF1B8; color: inherit; border-radius: 2px; padding: 0 1px; 
 .seg button { border: 0; background: transparent; font-size: 12.5px; font-weight: 500; color: var(--ink-soft); padding: 5px 14px; border-radius: var(--r-pill); cursor: pointer; }
 .seg button.on { background: var(--brand-800); color: #fff; }
 
-.trust-table { width: 100%; border-collapse: collapse; font-size: 0.75rem; }
-.trust-table th { text-align: left; font-family: var(--font-mono); font-weight: 500; color: var(--ink-faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .12em; background: var(--paper-2); padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); }
-.trust-table td { padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
-.trust-table tr:last-child td { border-bottom: none; }
 
 /* diff2html inside our containers (dash-diff renders via innerHTML, so these are global) */
 .diff-container { display: block; }
@@ -351,3 +374,11 @@ mark { background: #FFF1B8; color: inherit; border-radius: 2px; padding: 0 1px; 
 .bot-proposal .bp-llm { font-size: 12.5px; color: var(--ink-soft); }
 .bot-proposal .bp-instr summary { cursor: pointer; font-size: 12.5px; color: var(--ink-soft); }
 .bot-proposal .bp-instr .proposal-prompt { display: block; white-space: pre-wrap; margin: .3rem 0; max-height: 16em; overflow: auto; }
+.adv-panel .adv-act { all: unset; box-sizing: border-box; display: flex; gap: 10px; align-items: flex-start; width: 100%; margin-top: 6px; padding: 8px; border-top: 1px solid var(--border); border-radius: 0 0 var(--r-sm) var(--r-sm); cursor: pointer; color: var(--ink); }
+.adv-panel .adv-act:hover, .adv-panel .adv-act:focus-visible { background: var(--paper); }
+.adv-panel .adv-act dash-icon { margin-top: 2px; color: var(--risk); flex: none; }
+
+/* A run tab with nothing in it yet (Map, Files, Watching): what it shows and how it gets there. */
+.empty-tab { max-width: 620px; margin: 2.5rem auto; padding: 0 1.1rem; text-align: center; color: var(--ink-soft); font-size: 13px; line-height: 1.55; }
+.empty-tab b { color: var(--ink); font-size: 14px; }
+.empty-tab p { margin: 6px 0 0; }

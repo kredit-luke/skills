@@ -84,3 +84,9 @@ export function runStatus(r: Pick<RunMeta, 'status' | 'warning'> & Partial<Pick<
     default: return { label: String(r.status), cls: '', dot: '' };
   }
 }
+
+/** One line under a run's title in a short list: its question while it waits on you, its error if it failed, else how it ended. */
+export function runSnippet(r: Pick<RunMeta, 'status' | 'question' | 'error' | 'resultText'>): string {
+  const text = r.status === 'waiting' ? r.question?.[0]?.question : r.status === 'failed' ? r.error : r.resultText;
+  return (text || '').replace(/[#*`>_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
+}

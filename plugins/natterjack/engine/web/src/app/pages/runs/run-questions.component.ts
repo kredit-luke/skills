@@ -29,9 +29,9 @@ import type { QuestionHost } from './question-dock';
             </button>
           </div>
           @if (h.isOpen(qi)) {
-            <input class="q-other" [id]="'q-other-' + qi" type="text" [value]="h.notes()[qi] || ''" [disabled]="h.locked()"
+            <textarea class="q-other" [id]="'q-other-' + qi" rows="2" [value]="h.notes()[qi] || ''" [disabled]="h.locked()"
               (input)="h.setNote(qi, $any($event.target).value)" (keydown.enter)="h.onOtherEnter($any($event))"
-              [placeholder]="q.multiSelect ? 'Add your own answer…' : 'Your answer…'" />
+              [placeholder]="(q.multiSelect ? 'Add your own answer…' : 'Your answer…') + ' Shift+Enter for a new line.'"></textarea>
           }
           @if (q.multiSelect) { <div class="q-note">Pick any that apply.</div> }
         </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editDiff, editStat } from './edit-diff';
+import { editDiff, editStat, editStatSum } from './edit-diff';
 
 describe('editDiff', () => {
   it('turns an Edit into a hunk, keeping shared lines as context', () => {
@@ -32,5 +32,19 @@ describe('editDiff', () => {
   it('ignores tools that are not edits', () => {
     expect(editDiff('Read', { file_path: '/w/a' })).toBeNull();
     expect(editStat('Bash', { command: 'ls' })).toBe('');
+  });
+});
+
+describe('editStatSum', () => {
+  it('adds up the edits in a step group and ignores other tools', () => {
+    expect(editStatSum([
+      { name: 'Edit', input: { file_path: 'a.ts', old_string: 'x', new_string: 'y\nz' } },
+      { name: 'Bash', input: { command: 'ls' } },
+      { name: 'Write', input: { file_path: 'b.ts', content: 'one\ntwo\nthree' } },
+    ])).toBe('+5 −1');
+  });
+
+  it('is empty when the group has no edits', () => {
+    expect(editStatSum([{ name: 'Bash', input: { command: 'ls' } }])).toBe('');
   });
 });

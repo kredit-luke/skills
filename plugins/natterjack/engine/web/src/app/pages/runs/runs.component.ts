@@ -1,17 +1,16 @@
 import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { BotView, RoutineView, RunMeta } from '../../../../../shared/api';
+import type { BotView, RunMeta } from '../../../../../shared/api';
 import { agentLabel } from '../../core/agents';
+import { BotAvatarComponent } from '../../shared/bot-avatar.component';
+import { botReadOnly, llmSummary } from '../bots/bots.util';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
+import { ToastService } from '../../core/toast.service';
 import { LaunchService } from '../../core/launch.service';
 import { SmallScreenService } from '../../core/small-screen';
-import { dur, lsGet, lsSet, pct, relTime } from '../../core/util';
-import { BotAvatarComponent } from '../../shared/bot-avatar.component';
-import { channelsFor, nextScheduleOf } from '../../shared/channels';
-import { botReadOnly, llmSummary } from '../bots/bots.util';
-import { PageHeaderComponent } from '../../shared/page-header.component';
+import { lsGet, lsSet } from '../../core/util';
 import { RunRowComponent } from '../../shared/run-row.component';
 import { filterRuns, MANUAL_RUNS, NO_BOT, routineOf, toReview, unrated, watching } from '../../shared/run-status';
 import { QuestionDock } from './question-dock';
@@ -40,6 +39,8 @@ const FOCUS = ['flagged', 'running', 'waiting', 'watching'];
 /** Focus before it dropped "To review": a saved or bookmarked old Focus opens as today's. */
 const OLD_FOCUS = ['flagged', 'running', 'waiting', 'review'];
 const KEYS = new Set(CHIPS.map((c) => c.key));
+/** The statuses in History's chip row; the others are under Filters (the row was four lines of chips). */
+const MAIN_CHIPS = new Set(['waiting', 'running']);
 /** The last "Autonomous only" choice, used when the URL has no ?autonomous=. */
 const AUTONOMOUS_KEY = 'dash.runs.autonomous';
 /** The left column's widths (localStorage) and limits; SPLIT_PX is .split's width in runs.component.scss. */
@@ -61,15 +62,30 @@ const parse = (s: string | null | undefined) => {
 
 @Component({
   selector: 'dash-runs',
-  imports: [RouterLink, PageHeaderComponent, BotAvatarComponent, RunRowComponent, RunDetailComponent, RunQuestionsComponent, TerminalSessionsComponent],
+  imports: [RouterLink, BotAvatarComponent, RunRowComponent, RunDetailComponent, RunQuestionsComponent, TerminalSessionsComponent],
   providers: [QuestionDock],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './runs.component.scss',
   template: `
-    <dash-page-header eyebrow="Activity" title="Activity" sub="Everything the agents have worked on here: live transcript, subagents, questions it asks you, and replies.">
-      @if (!api.hosted()) { <button class="btn sm" type="button" [class.on]="fromTerminal()" (click)="fromTerminal.set(!fromTerminal())" title="Open a Claude Code session you started in a terminal here">From terminal</button> }
+    @if (filterBot(); as b) {
+      <!-- Filtered to one bot (its page's Recent, or "See all runs"): its heading, not Activity's, so the filter is plain. -->
+      <div class="bot-head" [style.--bot]="b.color">
+        <dash-bot-avatar [bot]="b" [size]="44" />
+        <div class="bh-main">
+          <div class="bh-eyebrow">Activity · filtered to one bot</div>
+          <h1>{{ b.name }}</h1>
+          <div class="bh-meta">@if (b.description) { <span>{{ b.description }}</span><span class="sep">·</span> }<span>{{ botLlm(b) }}</span></div>
+        </div>
+        <span class="grow"></span>
+        <a class="btn sm primary" [routerLink]="['/bots', b.id]" title="Back to its page, to message it">Message</a>
+        <button class="btn sm" type="button" (click)="setBot('')" title="Show every run, not just this bot's">Show all runs ×</button>
+      </div>
+    } @else {
+    <!-- One line: the title and New session (From terminal is under History's Filters). -->
+    <div class="act-head"><h1>Activity</h1><span class="grow"></span>
       <button class="btn primary sm" type="button" (click)="newSession()" title="Start a new run in its own session">New session</button>
-    </dash-page-header>
+    </div>
+    }
     <!-- Small screens show one thing at a time: the list, or the open run with "All runs" back to the list. -->
     <div class="runs-layout" #layout [class.has-run]="!!selectedId()" [class.asking]="!!dock.host()" [style.--left-w]="leftWidth()">
       <div class="col">
@@ -80,37 +96,6 @@ const parse = (s: string | null | undefined) => {
           </div>
         }
         @if (fromTerminal()) { <dash-terminal-sessions (closed)="fromTerminal.set(false)" /> }
-        @if (showChannels()) {
-          <!-- Channels: who did the work. All, Me (runs no bot did), then each bot; picking one scopes History (?bot=). -->
-          <div class="panel channels">
-            <div class="panel-h"><h2>Channels</h2></div>
-            <div class="ch-list" role="group" aria-label="Show the runs of">
-              @for (c of channels(); track c.id) {
-                <button type="button" class="ch" [class.on]="c.id === bot()" [attr.aria-pressed]="c.id === bot()"
-                  [style.--bot]="c.bot?.color || null" (click)="setBot(c.id)" [title]="c.id === me ? 'Runs no bot did' : c.id ? 'Runs of ' + c.name : 'Every run'">
-                  @if (c.bot) { <dash-bot-avatar [bot]="c.bot" [size]="22" /> } @else { <span class="ch-ic">{{ c.id ? 'Me' : 'All' }}</span> }
-                  <span class="ch-n">{{ c.name }}</span>
-                  @if (c.running) { <span class="ch-run" title="Working now"></span> }
-                  @if (c.waiting) { <span class="ch-wait" title="Waiting for your answer">{{ c.waiting }}</span> }
-                </button>
-              }
-            </div>
-            @if (channelBot(); as b) {
-              <div class="ch-head" [style.border-left-color]="b.color">
-                @if (b.description) { <div class="ch-desc">{{ b.description }}</div> }
-                <div class="ch-meta">{{ botLlm(b) }}</div>
-                <div class="ch-meta">
-                  @if (nextOf(b.id); as n) { Next: {{ n.label || n.id }} {{ rel(n.nextAt) }} } @else { No schedules yet }
-                </div>
-                <div class="ch-acts">
-                  <a class="btn sm primary" routerLink="/ask" [queryParams]="{ bot: b.id }" [class.disabled]="!!b.problem">Message</a>
-                  <a class="btn sm" routerLink="/loops" [queryParams]="{ bot: b.id }">Schedules</a>
-                  @if (b.source === 'personal') { <a class="btn sm ghost" routerLink="/bots" [queryParams]="{ edit: b.id }">Edit</a> }
-                </div>
-              </div>
-            }
-          </div>
-        }
         @let folded = !!dock.host() && !historyOpen();
         <div class="panel history" [class.folded]="folded">
           @if (dock.host()) {
@@ -122,7 +107,8 @@ const parse = (s: string | null | undefined) => {
               <span class="caret">{{ folded ? '▸' : '▾' }}</span>
             </button>
           } @else {
-            <div class="panel-h"><h2>History</h2><span class="shown">{{ list().length }} of {{ data.activityRuns().length }}</span></div>
+            <div class="panel-h"><h2>History</h2><span class="shown">{{ list().length }} of {{ data.activityRuns().length }}</span>
+              <button type="button" class="btn sm ghost sel-toggle" [class.on]="picking()" (click)="togglePicking()" [title]="picking() ? 'Stop selecting' : 'Select runs to delete'">{{ picking() ? 'Done' : 'Select' }}</button></div>
           }
           @if (!folded) {
           <div class="hist-filters">
@@ -130,10 +116,23 @@ const parse = (s: string | null | undefined) => {
               <input type="search" class="run-search" placeholder="Search titles…" aria-label="Search runs by title or ticket"
                 [value]="q()" (input)="setQuery($any($event.target).value)" (keydown.escape)="setQuery('')" />
               <button type="button" class="chip" [class.on]="moreOpen()" [attr.aria-expanded]="moreOpen()" (click)="moreOpen.set(!moreOpen())"
-                title="Who started it, which bot, autonomous only">Filters @if (activeFilters().length) { <span class="n hot">{{ activeFilters().length }}</span> }</button>
+                title="Status, who started it, which bot, autonomous only">Filters @if (filterCount()) { <span class="n hot">{{ filterCount() }}</span> }</button>
             </div>
             @if (moreOpen()) {
               <div class="hf-more">
+                @if (!api.hosted()) {
+                  <button type="button" class="btn sm hf-term" [class.on]="fromTerminal()" (click)="fromTerminal.set(!fromTerminal())" title="Open a Claude Code session you started in a terminal here">Open a terminal session…</button>
+                }
+                <div class="hf-status" role="group" aria-label="More statuses">
+                  <span class="hf-l">Status</span>
+                  @for (c of chips(); track c.key) {
+                    @if (!c.main && (c.count || selected().has(c.key))) {
+                      <button type="button" class="chip" [class.on]="selected().has(c.key)" [attr.aria-pressed]="selected().has(c.key)" (click)="toggle(c.key)">
+                        {{ c.label }} <span class="n" [class.hot]="c.hot">{{ c.count }}</span>
+                      </button>
+                    }
+                  }
+                </div>
                 <label>Started by
                   <select id="routine-filter" [value]="routine()" (change)="setRoutine($any($event.target).value)">
                     <option value="" [selected]="!routine()">Anyone</option>
@@ -145,7 +144,7 @@ const parse = (s: string | null | undefined) => {
                     }
                   </select>
                 </label>
-                @if (botOptions().length && !showChannels()) {
+                @if (botOptions().length) {
                   <label>Bot
                     <select (change)="setBot($any($event.target).value)">
                       <option value="" [selected]="!bot()">Any</option>
@@ -171,9 +170,9 @@ const parse = (s: string | null | undefined) => {
               <button type="button" class="chip preset" [class.on]="isFocus()" (click)="setFilter(isFocus() ? [] : focus)" title="Only what's being worked on now: flagged, running, waiting for an answer, or watching a PR or a check">Focus</button>
               <button type="button" class="chip" [class.on]="!selected().size" (click)="setFilter([])">All</button>
               <span class="sep"></span>
-              <!-- Only statuses that have runs (or are picked): empty ones are noise. -->
+              <!-- Needs answer and Running, plus any other status picked in Filters (not Focus's own): the rest live in Filters. -->
               @for (c of chips(); track c.key) {
-                @if (c.count || selected().has(c.key)) {
+                @if (c.main ? c.count || selected().has(c.key) : selected().has(c.key) && !isFocus()) {
                   <button type="button" class="chip" [class.on]="selected().has(c.key)" [attr.aria-pressed]="selected().has(c.key)" (click)="toggle(c.key)">
                     {{ c.label }} <span class="n" [class.hot]="c.hot">{{ c.count }}</span>
                   </button>
@@ -181,26 +180,29 @@ const parse = (s: string | null | undefined) => {
               }
             </div>
           </div>
-          <div class="panel-b runs-list">
-            @for (r of list(); track r.id) { <dash-run-row [run]="r" [selected]="r.id === selectedId()" [keepQuery]="true" /> }
+          @if (picking()) {
+            <!-- Bulk delete: tick runs (a row click ticks it instead of opening it), then Delete. -->
+            <div class="pick-bar">
+              <label class="chk"><input type="checkbox" [checked]="allPicked()" [indeterminate]="picked().size > 0 && !allPicked()" (change)="pickAll($any($event.target).checked)"> {{ picked().size ? picked().size + ' selected' : 'Select all shown' }}</label>
+              <span class="grow"></span>
+              <button type="button" class="btn sm danger" [disabled]="!picked().size || deleting()" (click)="deletePicked()">{{ deleting() ? 'Deleting…' : 'Delete' }}</button>
+            </div>
+          }
+          <div class="panel-b runs-list" [class.picking]="picking()">
+            @for (r of list(); track r.id) {
+              @if (picking()) {
+                <div class="pick-row" [class.on]="picked().has(r.id)" [class.off]="!pickable(r)" (click)="pickable(r) && togglePick(r.id)" [title]="pickable(r) ? '' : unpickableWhy(r)">
+                  <input type="checkbox" [checked]="picked().has(r.id)" [disabled]="!pickable(r)" (click)="$event.stopPropagation()" (change)="togglePick(r.id)" [attr.aria-label]="'Select ' + (r.label || r.id)" />
+                  <dash-run-row [run]="r" [selected]="false" [keepQuery]="true" />
+                </div>
+              } @else {
+                <dash-run-row [run]="r" [selected]="r.id === selectedId()" [keepQuery]="true" />
+              }
+            }
             @empty { <div class="empty">{{ q() || routine() || bot() || autonomous() ? 'No runs match.' : selected().size ? 'Nothing here right now.' : 'No runs yet.' }}</div> }
           </div>
           }
         </div>
-        @if (!dock.host()) {
-        <div class="panel">
-          <div class="panel-h"><h2>Track record</h2></div>
-          @if (trust().length) {
-            <table class="trust-table">
-              <tr><th>Preset</th><th>Runs</th><th>OK</th><th>Good</th><th>Avg time</th></tr>
-              @for (t of trust(); track t.id) {
-                <tr><td>{{ t.label }}</td><td>{{ t.runs }}</td><td>{{ t.ok }}</td><td>{{ t.good }}</td><td>{{ t.avg }}</td></tr>
-              }
-            </table>
-          } @else { <div class="empty">No finished runs yet.</div> }
-          <div class="hint">Verdicts are yours: mark each finished run <b>good</b> or <b>needed fix</b>. A preset earns more autonomy once it has a real record.</div>
-        </div>
-        }
       </div>
       <div class="split" role="separator" aria-orientation="vertical" aria-label="Resize the left column" tabindex="0"
         [attr.aria-valuenow]="split().now" [attr.aria-valuemin]="split().min" [attr.aria-valuemax]="split().max" [attr.aria-valuetext]="split().now + '% of the page'"
@@ -270,7 +272,7 @@ export class RunsComponent {
   readonly isFocus = computed(() => this.selected().size === FOCUS.length && FOCUS.every((k) => this.selected().has(k)));
   readonly chips = computed(() => CHIPS.map((c) => {
     const count = this.scoped().filter((r) => c.test(r, this.data)).length;
-    return { key: c.key, label: c.label, count, hot: (c.key === 'waiting' || c.key === 'running' || c.key === 'flagged') && count > 0 };
+    return { key: c.key, label: c.label, count, main: MAIN_CHIPS.has(c.key), hot: (c.key === 'waiting' || c.key === 'running' || c.key === 'flagged') && count > 0 };
   }));
 
   /**
@@ -282,14 +284,6 @@ export class RunsComponent {
   readonly routine = computed(() => this.query().get('routine') ?? lsGet(ROUTINE_KEY, ''));
   /** ?bot=<id> (a bot card's History): only that bot's runs, its messages and its schedules. */
   readonly bot = computed(() => this.query().get('bot') || '');
-  readonly me = NO_BOT;
-  /** The Channels panel: when there are bots, and not while a run's questions have the column. */
-  readonly showChannels = computed(() => !!(this.data.bots() || []).length && !this.dock.host());
-  readonly channels = computed(() => channelsFor(this.data.activityRuns(), this.data.bots() || [], (r) => this.data.needsAnswer(r)));
-  /** The ?bot= filter is one of the Channels rows (not a deleted bot's id): then it needs no chip of its own. */
-  readonly channelShown = computed(() => this.showChannels() && this.channels().some((c) => c.id === this.bot()));
-  /** The bot whose channel is open, for its header. */
-  readonly channelBot = computed(() => (this.data.bots() || []).find((b) => b.id === this.bot()) || null);
   readonly botOptions = computed(() => {
     const list = (this.data.bots() || []).map((b) => ({ id: b.id, name: b.name, color: b.color }));
     // The filter in the URL always has an option, even for a deleted bot.
@@ -300,13 +294,18 @@ export class RunsComponent {
   /** The Filters panel (Started by, Bot, Autonomous) is open. */
   readonly moreOpen = signal(false);
   /** What Filters narrows to now, each a removable chip under the search. */
+  /** Filters' badge: its own filters, plus the statuses picked inside it (Focus's own don't count: Focus says so). */
+  readonly filterCount = computed(() => this.activeFilters().length + (this.isFocus() ? 0 : this.chips().filter((c) => !c.main && this.selected().has(c.key)).length));
+  /** The bot ?bot= filters to, when it is one of the bots here: the page heading becomes its. */
+  readonly filterBot = computed(() => (this.data.bots() || []).find((b) => b.id === this.bot()) || null);
+  botLlm(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
   readonly activeFilters = computed(() => {
     const out: { key: 'routine' | 'bot' | 'autonomous'; label: string; color?: string }[] = [];
     const r = this.routine();
     if (r) out.push({ key: 'routine', label: r === MANUAL_RUNS ? 'Started by you' : 'Routine: ' + (this.routineOptions().find((o) => o.id === r)?.label || r) });
     const b = this.botOptions().find((o) => o.id === this.bot());
-    // With the Channels panel showing, the picked channel is the bot filter: no chip for it.
-    if (b && !this.channelShown()) out.push({ key: 'bot', label: b.name, color: b.color });
+    // A bot with a heading of its own (filterBot) needs no chip; a deleted one (just an id) still gets one.
+    if (b && !this.filterBot()) out.push({ key: 'bot', label: b.name, color: b.color });
     if (this.autonomous()) out.push({ key: 'autonomous', label: 'Autonomous' });
     return out;
   });
@@ -328,6 +327,41 @@ export class RunsComponent {
   private readonly scoped = computed(() => filterRuns(this.data.activityRuns(), { routine: this.routine(), bot: this.bot(), q: this.q(), autonomous: this.autonomous() }));
 
   readonly selectedId = computed(() => this.id() || null);
+
+  // ------------------------------------------------------------ bulk delete (History's Select)
+
+  private readonly toast = inject(ToastService);
+  readonly picking = signal(false);
+  readonly picked = signal<ReadonlySet<string>>(new Set());
+  readonly deleting = signal(false);
+  /** Not one mid-turn or on its way to hosted (the server refuses those), nor one mirrored from your computer. */
+  pickable(r: RunMeta): boolean { return !r.remote && r.status !== 'running' && !r.handoffPendingAt; }
+  unpickableWhy(r: RunMeta): string {
+    return r.remote ? 'Mirrored from your computer: delete it there.' : r.status === 'running' ? 'Running: stop it first.' : 'Being sent to the hosted dashboard.';
+  }
+  /** Every run shown that can be deleted is ticked. */
+  readonly allPicked = computed(() => { const can = this.list().filter((r) => this.pickable(r)); return !!can.length && can.every((r) => this.picked().has(r.id)); });
+  togglePicking(): void { this.picking.update((on) => !on); this.picked.set(new Set()); }
+  togglePick(id: string): void { this.picked.update((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; }); }
+  pickAll(on: boolean): void { this.picked.set(on ? new Set(this.list().filter((r) => this.pickable(r)).map((r) => r.id)) : new Set()); }
+  async deletePicked(): Promise<void> {
+    // Only what's still shown and deletable: a filter or a run starting since it was ticked can change that.
+    const ids = this.list().filter((r) => this.picked().has(r.id) && this.pickable(r)).map((r) => r.id);
+    if (!ids.length || this.deleting()) return;
+    if (!confirm(`Delete ${ids.length} run${ids.length === 1 ? '' : 's'} for good? Their transcripts, changes and files go too. This can't be undone.`)) return;
+    this.deleting.set(true);
+    try {
+      const res = await this.data.deleteRuns({ ids });
+      this.picked.set(new Set());
+      const skipped = res.skipped.length ? ` ${res.skipped.length} couldn't be: ${res.skipped[0].reason}` : '';
+      this.toast.show(`Deleted ${res.deleted} run${res.deleted === 1 ? '' : 's'}.${skipped}`);
+      if (this.selectedId() && ids.includes(this.selectedId()!)) void this.router.navigate(['/runs'], { queryParamsHandling: 'preserve' });
+    } catch (e) {
+      this.toast.error((e as Error).message);
+    } finally {
+      this.deleting.set(false);
+    }
+  }
   readonly list = computed(() => {
     const sel = this.selected();
     if (!sel.size) return this.scoped();
@@ -335,15 +369,6 @@ export class RunsComponent {
     const hits = this.scoped().filter((r) => tests.some((t) => t(r, this.data)));
     // In a filtered view, flagged runs come first (stable, so newest-first holds within each group).
     return [...hits.filter((r) => r.flagged), ...hits.filter((r) => !r.flagged)];
-  });
-  readonly trust = computed(() => {
-    const stats = this.data.stats();
-    const rows = (this.data.deck()?.presets || []).map((p) => ({ id: p.id, label: p.label, s: stats[p.id] }));
-    if (stats['_adhoc']) rows.push({ id: '_adhoc', label: 'Ad-hoc', s: stats['_adhoc'] });
-    return rows.filter((r) => r.s).map((r) => ({
-      id: r.id, label: r.label, runs: r.s.runs, ok: pct(r.s.succeeded, r.s.runs),
-      good: r.s.rated ? r.s.good + '/' + r.s.rated : '—', avg: dur(r.s.durationMs / r.s.runs),
-    }));
   });
 
   constructor() {
@@ -442,9 +467,6 @@ export class RunsComponent {
     this.router.navigate([], { relativeTo: this.route, queryParams: { routine: id || null }, queryParamsHandling: 'merge', replaceUrl: true });
   }
 
-  rel(t: string | null | undefined): string { return relTime(t); }
-  botLlm(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
-  nextOf(id: string): RoutineView | null { return nextScheduleOf(id, this.data.routines() || []); }
 
   setBot(id: string): void {
     this.router.navigate([], { relativeTo: this.route, queryParams: { bot: id || null }, queryParamsHandling: 'merge', replaceUrl: true });

@@ -12,6 +12,7 @@ export const routes: Routes = [
   { path: 'infrastructure', loadComponent: () => import('./pages/infrastructure/infrastructure.component').then((m) => m.InfrastructureComponent), title: 'Infrastructure' },
   { path: 'reference', redirectTo: 'infrastructure' }, // the page's old name, in bookmarks and link tiles
   { path: 'bots', loadComponent: () => import('./pages/bots/bots.component').then((m) => m.BotsComponent), title: 'Bots' },
+  { path: 'bots/:id', loadComponent: () => import('./pages/bots/bot-chat.component').then((m) => m.BotChatComponent), title: 'Bot' },
   { path: 'ask', loadComponent: () => import('./pages/ask/ask.component').then((m) => m.AskComponent), title: 'Ask' },
   // Send to hosted's other end (a hosted dashboard; opened by the person's own dashboard).
   { path: 'import-run', loadComponent: () => import('./pages/import-run/import-run.component').then((m) => m.ImportRunComponent), title: 'Move a run here' },

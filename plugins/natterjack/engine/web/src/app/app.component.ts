@@ -13,6 +13,8 @@ import { ToastService } from './core/toast.service';
 import { WorkspaceTitleStrategy } from './core/title.strategy';
 import { AttentionService } from './core/attention.service';
 import { IconComponent } from './shared/icon.component';
+import { BotAvatarComponent } from './shared/bot-avatar.component';
+import { RunsCleanupComponent } from './shared/runs-cleanup.component';
 import { LaunchDialogComponent } from './shared/launch-dialog.component';
 import { LogsDialogComponent, LogsService } from './shared/logs-dialog.component';
 import { RolePromptComponent } from './shared/role-prompt.component';
@@ -23,7 +25,15 @@ import { SearchPaletteComponent } from './shared/search-palette.component';
  * page depends on; while it's null the page isn't in the nav (meetings: meetings.json).
  */
 /** needs: a boot flag the page wants, or 'routerAdmin' (the hosted router says you're an admin). */
-interface NavItem { path: string; label: string; icon: string; exact?: boolean; group?: string; needs?: 'meetings' | 'routerAdmin' }
+/** advanced: in AI's Advanced panel (not the sidebar), with this line on what the page is for. */
+interface NavItem { path: string; label: string; icon: string; exact?: boolean; group?: string; needs?: 'meetings' | 'routerAdmin'; advanced?: string }
+
+/** routerLinkActive for an `exact` item: its path only, whatever the query (/bots?edit=… is still Bots). */
+const ACTIVE_EXACT = { paths: 'exact', queryParams: 'ignored', fragment: 'ignored', matrixParams: 'ignored' } as const;
+const ACTIVE_SUBSET = { paths: 'subset', queryParams: 'ignored', fragment: 'ignored', matrixParams: 'ignored' } as const;
+
+/** Bots listed under AI before "N more bots": the most recently active, plus the one you're on. */
+const NAV_BOTS_MAX = 5;
 
 /** A sidebar section: its heading (none for the top one), the pages showing, and how many the toggle covers (0: no toggle). */
 interface NavSection { key: string; group?: string; shown: NavItem[]; open: boolean; more: number; toggleLabel: string }
@@ -52,7 +62,7 @@ const SETUP_OPENED = 'dash.setup.opened';
 
 @Component({
   selector: 'dash-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent, LaunchDialogComponent, SearchPaletteComponent, LogsDialogComponent, RolePromptComponent],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent, BotAvatarComponent, RunsCleanupComponent, LaunchDialogComponent, SearchPaletteComponent, LogsDialogComponent, RolePromptComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="shell">
@@ -77,9 +87,20 @@ const SETUP_OPENED = 'dash.setup.opened';
             </a>
           }
           @for (sec of navSections(); track sec.key) {
-            @if (sec.group) { <div class="grp">{{ sec.group }}</div> }
+            @if (sec.group) {
+              <div class="grp-row">
+                <div class="grp">{{ sec.group }}</div>
+                @if (sec.key === 'AI' && advanced().length) {
+                  <button #advBtn type="button" class="nav-adv" [class.on]="!!advancedAt()" [class.active]="advancedActive()" (click)="toggleAdvanced(advBtn)"
+                    [attr.aria-expanded]="!!advancedAt()" aria-haspopup="true" title="Advanced: {{ advancedTitles() }}" aria-label="Advanced AI pages">
+                    <dash-icon name="more" style="width:15px;height:15px" /><span class="lbl-t">Advanced</span>
+                    @if (connectionProblems()) { <span class="pill red" title="Servers your team relies on that aren't working for you">{{ connectionProblems() }}</span> }
+                  </button>
+                }
+              </div>
+            }
             @for (n of sec.shown; track n.path) {
-            <a [routerLink]="n.path" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: !!n.exact }" [title]="n.label">
+            <a [routerLink]="n.path" routerLinkActive="active" [routerLinkActiveOptions]="n.exact ? activeExact : activeSubset" [title]="n.label">
               <dash-icon [name]="n.icon" style="width:17px;height:17px" />
               <span class="lbl-t">{{ n.label }}</span>
               @switch (n.path) {
@@ -93,6 +114,20 @@ const SETUP_OPENED = 'dash.setup.opened';
                 @case ('/machine') { @if (machineProblems()) { <span class="pill red" title="Missing requirements">{{ machineProblems() }}</span> } }
               }
             </a>
+            @if (n.path === botsAfter()) {
+              <!-- Your bots: each opens its page (a message box over its runs). -->
+              @for (nb of navBots().shown; track nb.bot.id) {
+                <a class="nav-bot" [routerLink]="['/bots', nb.bot.id]" routerLinkActive="active" [title]="nb.bot.name + (nb.bot.description ? ': ' + nb.bot.description : '')">
+                  <dash-bot-avatar [bot]="nb.bot" [size]="17" />
+                  <span class="lbl-t">{{ nb.bot.name }}</span>
+                  @if (nb.waiting) { <span class="pill amber" title="Waiting for your answer">{{ nb.waiting }}</span> }
+                  @if (nb.running) { <span class="pill" title="Running">{{ nb.running }}</span> }
+                </a>
+              }
+              @if (navBots().more > 0) {
+                <a class="nav-bot-more" routerLink="/bots" [title]="'All ' + (navBots().more + navBots().shown.length) + ' bots'"><span class="lbl-t">+{{ navBots().more }} more bot{{ navBots().more === 1 ? '' : 's' }}</span></a>
+              }
+            }
             }
             @if (sec.more) {
               <!-- The section's name in the title and aria-label: in the narrow sidebar headings and text are hidden. -->
@@ -129,6 +164,26 @@ const SETUP_OPENED = 'dash.setup.opened';
       </aside>
       <main class="content"><div class="wrap"><router-outlet /></div></main>
     </div>
+    @if (advancedAt(); as at) {
+      <div class="adv-panel" role="menu" aria-label="Advanced AI pages" [style.left.px]="at.left" [style.top.px]="at.top">
+        <div class="adv-h">Advanced</div>
+        <div class="adv-grid">
+          @for (n of advanced(); track n.path) {
+            <a role="menuitem" [routerLink]="n.path" routerLinkActive="active" (click)="advancedAt.set(null)">
+              <dash-icon [name]="n.icon" style="width:16px;height:16px" />
+              <span class="adv-t"><b>{{ n.label }}</b>
+                @if (n.path === '/connections' && connectionProblems()) { <span class="pill red">{{ connectionProblems() }}</span> }
+                <span class="adv-d">{{ n.advanced }}</span></span>
+            </a>
+          }
+        </div>
+        <!-- One-off housekeeping, not a page: a dialog over whatever page you are on. -->
+        <button type="button" class="adv-act" (click)="advancedAt.set(null); cleanupOpen.set(true)">
+          <dash-icon name="runs" style="width:16px;height:16px" /><span class="adv-t"><b>Delete old runs…</b><span class="adv-d">Delete every run with no activity in the last N days</span></span>
+        </button>
+      </div>
+    }
+    @if (cleanupOpen()) { <dash-runs-cleanup (closed)="cleanupOpen.set(false)" /> }
     <dash-launch-dialog />
     <dash-search-palette />
     <dash-logs-dialog />
@@ -151,22 +206,23 @@ export class AppComponent implements OnInit {
   readonly nav: NavItem[] = [
     { path: '/', label: 'Home', icon: 'home', exact: true },
     { path: '/standup', label: 'My updates', icon: 'standup' },
+    { path: '/bots', label: 'Bots', icon: 'bot', group: 'AI', exact: true },
+    { path: '/ask', label: 'Ask', icon: 'ask' },
+    { path: '/runs', label: 'Activity', icon: 'runs' },
+    { path: '/factory', label: 'Factory', icon: 'factory' },
     { path: '/issues', label: 'Issues', icon: 'issues', group: 'Company' },
     { path: '/meetings', label: 'Meetings', icon: 'meetings', needs: 'meetings' },
     { path: '/infrastructure', label: 'Infrastructure', icon: 'infrastructure' },
     { path: '/links', label: 'Links', icon: 'links' },
     { path: '/knowledge', label: 'Knowledge', icon: 'docs' },
-    { path: '/bots', label: 'Bots', icon: 'bot', group: 'AI' },
-    { path: '/ask', label: 'Ask', icon: 'ask' },
-    { path: '/runs', label: 'Activity', icon: 'runs' },
-    { path: '/factory', label: 'Factory', icon: 'factory' },
-    { path: '/reviews', label: 'Reviews', icon: 'reviews' },
-    { path: '/loops', label: 'Loops', icon: 'loops' },
-    { path: '/skills', label: 'Skills', icon: 'skills' },
-    { path: '/models', label: 'Models', icon: 'models' },
-    { path: '/connections', label: 'Connections', icon: 'connections' },
-    { path: '/usage', label: 'Usage', icon: 'usage' },
-    { path: '/reports', label: 'Reports', icon: 'usage', needs: 'routerAdmin' },
+    // AI's Advanced panel (the button in its heading), not the sidebar itself: the sidebar is for bots and chats.
+    { path: '/reviews', label: 'Reviews', icon: 'reviews', advanced: 'Review guides and agent reviews of pull requests' },
+    { path: '/loops', label: 'Loops', icon: 'loops', advanced: 'Routines and watches that run on a schedule' },
+    { path: '/skills', label: 'Skills', icon: 'skills', advanced: 'The workspace\'s and plugins\' skills' },
+    { path: '/models', label: 'Models', icon: 'models', advanced: 'Which models agents and bots run on' },
+    { path: '/connections', label: 'Connections', icon: 'connections', advanced: 'MCP servers and your sign-ins' },
+    { path: '/usage', label: 'Usage', icon: 'usage', advanced: 'Tokens, runs and API-equivalent cost' },
+    { path: '/reports', label: 'Reports', icon: 'usage', needs: 'routerAdmin', advanced: 'Usage across the team (admins)' },
     { path: '/apps', label: 'Apps', icon: 'apps', group: 'Workspace' },
     { path: '/workspaces', label: 'Workspaces', icon: 'workspaces' },
     { path: '/explore', label: 'Explore', icon: 'explore' },
@@ -203,6 +259,7 @@ export class AppComponent implements OnInit {
     const path = this.url().split(/[?#]/)[0];
     const sections: { key: string; group?: string; items: NavItem[] }[] = [];
     for (const n of this.visibleNav()) {
+      if (n.advanced) continue;
       if (n.group || !sections.length) sections.push({ key: n.group || '', group: n.group, items: [] });
       sections[sections.length - 1].items.push(n);
     }
@@ -225,6 +282,59 @@ export class AppComponent implements OnInit {
       return next;
     });
   }
+  /** AI's Advanced panel: the pages behind the button in its heading. */
+  readonly advanced = computed(() => this.visibleNav().filter((n) => !!n.advanced));
+  /** You're on one of them: the button shows as active, since nothing in the sidebar does. */
+  readonly advancedTitles = computed(() => this.advanced().map((n) => n.label).join(', '));
+  readonly advancedActive = computed(() => { const path = this.url().split(/[?#]/)[0]; return this.advanced().some((n) => isActivePath(n, path)); });
+  /** The panel's spot: fixed beside the sidebar (inside it, the sidebar's scrolling would clip it). Null: shut. */
+  readonly advancedAt = signal<{ left: number; top: number } | null>(null);
+  /** The Advanced panel's Delete old runs dialog is open. */
+  readonly cleanupOpen = signal(false);
+  toggleAdvanced(btn: HTMLElement): void {
+    if (this.advancedAt()) { this.advancedAt.set(null); return; }
+    const r = btn.getBoundingClientRect();
+    const side = btn.closest('.sidebar')?.getBoundingClientRect();
+    // Clamped so the panel's ~7 rows stay on screen from a button low in a short window.
+    this.advancedAt.set({ left: (side?.right ?? r.right) + 6, top: Math.max(8, Math.min(r.top - 8, window.innerHeight - 360)) });
+  }
+  @HostListener('document:click', ['$event'])
+  onDocClick(e: MouseEvent): void {
+    const t = e.target as HTMLElement | null;
+    if (this.advancedAt() && !t?.closest('.adv-panel, .nav-adv')) this.advancedAt.set(null);
+  }
+
+  /** Where the bot list goes under AI: after Ask, or after Bots when a role hides Ask; nowhere when it hides both. */
+  readonly botsAfter = computed(() => {
+    const paths = new Set(this.visibleNav().map((n) => n.path));
+    return paths.has('/ask') ? '/ask' : paths.has('/bots') ? '/bots' : '';
+  });
+  /**
+   * The bots under AI: the NAV_BOTS_MAX most recently active (their newest run here), then the rest by
+   * name, plus the one you're on if it's further down. `running`/`waiting`: its runs in those states.
+   */
+  readonly navBots = computed(() => {
+    const bots = (this.data.bots() || []).filter((b) => !b.problem);
+    const last = new Map<string, string>(), running = new Map<string, number>(), waiting = new Map<string, number>();
+    for (const r of this.data.activityRuns()) {
+      if (!r.botId) continue;
+      if ((last.get(r.botId) || '') < r.startedAt) last.set(r.botId, r.startedAt);
+      if (r.status === 'running') running.set(r.botId, (running.get(r.botId) || 0) + 1);
+      if (r.status === 'waiting') waiting.set(r.botId, (waiting.get(r.botId) || 0) + 1);
+    }
+    const sorted = [...bots].sort((a, b) => (last.get(b.id) || '').localeCompare(last.get(a.id) || '') || a.name.localeCompare(b.name));
+    const here = this.url().match(/^\/bots\/([^/?#]+)/)?.[1];
+    const shown = sorted.slice(0, NAV_BOTS_MAX);
+    const current = here && sorted.slice(NAV_BOTS_MAX).find((b) => b.id === decodeURIComponent(here));
+    if (current) shown.push(current);
+    return {
+      shown: shown.map((b) => ({ bot: b, running: running.get(b.id) || 0, waiting: waiting.get(b.id) || 0 })),
+      more: bots.length - shown.length,
+    };
+  });
+  readonly activeExact = ACTIVE_EXACT;
+  readonly activeSubset = ACTIVE_SUBSET;
+
   readonly machineProblems = computed(() => this.data.machine()?.problems || 0);
   readonly connectionProblems = computed(() => this.data.connections()?.problems || 0);
   /** Get started: the page's count once loaded, the boot payload's before. */
@@ -333,7 +443,9 @@ export class AppComponent implements OnInit {
       e.preventDefault();
       this.search.open();
     } else if (e.key === 'Escape') {
-      if (this.search.isOpen()) this.search.close();
+      if (this.cleanupOpen()) this.cleanupOpen.set(false);
+      else if (this.advancedAt()) this.advancedAt.set(null);
+      else if (this.search.isOpen()) this.search.close();
       else if (this.launch.request()) this.launch.close();
       else if (this.logs.request()) this.logs.close();
     }

@@ -48,6 +48,8 @@ const AUTO_SEND_KEY = 'dash.queueAutoSend';
           }
         }
 
+        <!-- Replying, plan mode is a checkbox in the box; this bar stays for when it's on (worth seeing) and while queueing. -->
+        @if (r.planMode || mode() !== 'reply') {
         <div class="plan-bar" [class.on]="r.planMode">
           @if (r.planMode) {
             <span><b>Plan mode</b> — read-only. {{ who() }} can look but not change anything.</span>
@@ -57,6 +59,7 @@ const AUTO_SEND_KEY = 'dash.queueAutoSend';
             <button class="linkish" type="button" [disabled]="busy() || r.status === 'running' || !!planBlocked()" [title]="planBlocked() || ''" (click)="setPlan(true)">Turn on plan mode</button>
           }
         </div>
+        }
 
         @if (queued().length) {
           <div class="queue" [class.held]="held()">
@@ -101,10 +104,12 @@ const AUTO_SEND_KEY = 'dash.queueAutoSend';
           @if (r.status === 'running') {
             <div class="note working"><span class="spin"></span> {{ who() }} is working… Type ahead to queue a message for when it's done, or cancel the turn to interrupt.</div>
           }
-          <form class="reply" (submit)="$event.preventDefault(); queue()">
+          <form class="reply box" (submit)="$event.preventDefault(); queue()">
             <dash-slash-input [multiline]="true" [rows]="2" [above]="true" [value]="text()" (valueChange)="text.set($event)" (keys)="onKey($event)"
               [placeholder]="r.status === 'running' ? 'Queue a message for when this turn ends, or type / for skills…' : 'Queue a message for when your computer is back…'" [disabled]="busy()" />
-            <button class="btn primary" type="submit" [disabled]="busy() || !text().trim()">{{ busy() ? 'Queueing…' : 'Queue' }}</button>
+            <div class="row"><span class="grow"></span>
+              <button class="btn primary" type="submit" [disabled]="busy() || !text().trim()">{{ busy() ? 'Queueing…' : 'Queue' }}</button>
+            </div>
           </form>
           @if (r.status === 'running') {
             <div class="hint">Enter to queue · ↑ in an empty box edits the last queued message. Queued messages go out together as your next reply.</div>
@@ -112,39 +117,36 @@ const AUTO_SEND_KEY = 'dash.queueAutoSend';
             <div class="hint">{{ offlineQueueHint(r.status) }}</div>
           }
         } @else if (mode() === 'reply') {
-          <form class="reply" (submit)="$event.preventDefault(); send()"
+          <!-- One box, as on Ask and a bot's page: the text, then Attach, plan mode, the model and Send in a row. -->
+          <form class="reply box" (submit)="$event.preventDefault(); send()"
             (paste)="att()?.paste($event)" (dragover)="att()?.dragOver($event)" (drop)="att()?.drop($event)">
             <dash-slash-input [multiline]="true" [rows]="2" [above]="true" [value]="text()" (valueChange)="text.set($event)" (keys)="onKey($event)"
               [placeholder]="r.status === 'waiting' ? 'Answer in your own words…' : 'Reply to continue this conversation, or type / for skills…'" [disabled]="busy()" />
-            <button class="btn primary" type="submit" [disabled]="busy() || !!att()?.uploading() || (!text().trim() && !att()?.ids()?.length)">{{ busy() ? 'Sending…' : 'Send' }}</button>
-          </form>
-          @if (r.remote) {
-            <div class="hint">Attach files on your computer.</div>
-          } @else {
-            <dash-attach #att [compact]="true" />
-          }
-          @if (!r.agent || r.agent === 'claude') {
-            <div class="next-model">
-              @if (isRouted(r.model) && nextModel() === r.model) {
-                <button class="btn sm" type="button" [disabled]="busy()" (click)="nextModel.set('opus')" title="Send your next reply to Opus, on your Claude sign-in. The conversation so far carries over.">Continue with Opus</button>
-              }
-              <label>Next reply on
-                <select [value]="nextModel()" (change)="nextModel.set($any($event.target).value)" aria-label="Model for the next reply">
+            <div class="row">
+              @if (!r.remote) { <dash-attach #att [compact]="true" /> }
+              <label class="opt" [title]="r.planMode ? 'Read-only: untick to let ' + who() + ' make changes' : who() + ' can make changes in ' + r.workspace + '. Tick to make it read-only.'">
+                <input type="checkbox" [checked]="r.planMode" [disabled]="busy() || r.status === 'running' || !!planBlocked()" (change)="setPlan($any($event.target).checked)" /> Plan mode
+              </label>
+              @if (!r.agent || r.agent === 'claude') {
+                @if (isRouted(r.model) && nextModel() === r.model) {
+                  <button class="btn sm" type="button" [disabled]="busy()" (click)="nextModel.set('opus')" title="Send your next reply to Opus, on your Claude sign-in. The conversation so far carries over.">Continue with Opus</button>
+                }
+                <select class="model" [value]="nextModel()" (change)="nextModel.set($any($event.target).value)" aria-label="Model for the next reply" title="Model for the next reply">
                   @for (m of models(); track m.id) { <option [value]="m.id" [selected]="m.id === nextModel()">{{ m.label }}{{ m.id === r.model ? ' (this run so far)' : '' }}</option> }
                 </select>
-              </label>
+              }
+              <span class="grow"></span>
+              <button class="btn primary" type="submit" [disabled]="busy() || !!att()?.uploading() || (!text().trim() && !att()?.ids()?.length)">{{ busy() ? 'Sending…' : 'Send' }}</button>
             </div>
-          }
-          @if (r.remote) {
-            <div class="hint">Enter to send · Shift+Enter for a new line. Each reply resumes the same session on your computer.</div>
-          } @else {
-            <div class="hint">Enter to send · Shift+Enter for a new line · paste a screenshot or drop files to attach them. Each reply resumes the same session (a few seconds to start).</div>
-          }
+          </form>
+          <div class="hint">Enter to send · Shift+Enter for a new line.{{ r.remote ? ' Attach files on your computer; each reply resumes the session there.' : ' Paste or drop files to attach them.' }}</div>
         } @else if (r.remote) {
           <!-- A mirrored run that can't take a message now (offline and waiting, a reply on its way, Remote control off): the hint above says why. -->
-          <form class="reply" (submit)="$event.preventDefault()">
+          <form class="reply box" (submit)="$event.preventDefault()">
             <dash-slash-input [multiline]="true" [rows]="2" [above]="true" [value]="text()" [placeholder]="r.status === 'waiting' ? 'Answer in your own words…' : 'Reply to continue this conversation…'" [disabled]="true" />
-            <button class="btn primary" type="submit" [disabled]="true" [title]="hint() || ''">Send</button>
+            <div class="row"><span class="grow"></span>
+              <button class="btn primary" type="submit" [disabled]="true" [title]="hint() || ''">Send</button>
+            </div>
           </form>
         }
       </div>
@@ -351,7 +353,7 @@ export class RunComposerComponent implements QuestionHost {
 
   /** Enter in an "Other" input sends, unless it's confirming an IME candidate. */
   onOtherEnter(e: KeyboardEvent): void {
-    if (e.isComposing) return;
+    if (e.isComposing || e.shiftKey) return; // Shift+Enter: a new line in the answer
     e.preventDefault();
     this.sendPicks();
   }

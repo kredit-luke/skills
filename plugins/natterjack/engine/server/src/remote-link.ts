@@ -449,6 +449,20 @@ export class RemoteLinkClient {
   }
 
   /**
+   * Runs were deleted (POST /api/runs/delete): drop what's held for them, and if the pod holds any,
+   * a full sync next, which is how it removes runs that are gone.
+   */
+  noteDeleted(ids: string[]): void {
+    let held = false;
+    for (const id of ids) {
+      this.dirty.delete(id); this.buffers.delete(id); this.reread.delete(id); this.activeIds.delete(id);
+      this.omit.delete(id); this.resets.delete(id); this.tooBig.delete(id); this.watch.delete(id);
+      if (this.pod.has(id)) held = true;
+    }
+    if (held) this.needFull = true;
+  }
+
+  /**
    * An event was appended to a run's file at `index` (RunManager onEvent). Held only while
    * connected, and only for a run whose events go up (running or waiting, or watched); any
    * other's come from its file if it's opened.
