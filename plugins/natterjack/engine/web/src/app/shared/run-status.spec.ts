@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunMeta } from '../../../../shared/api';
-import { MANUAL_RUNS, REVIEW_WINDOW_MS, filterRuns, needsAnswer, toReview, unrated, watching } from './run-status';
+import { MANUAL_RUNS, NO_BOT, REVIEW_WINDOW_MS, filterRuns, needsAnswer, toReview, unrated, watching } from './run-status';
 
 const NOW = Date.parse('2026-10-23T12:00:00.000Z');
 const ended = (ms: number) => new Date(NOW - ms).toISOString();
@@ -118,6 +118,7 @@ describe('filterRuns', () => {
     const withBots = [{ ...runs[0], botId: 'jira' }, { ...runs[1], botId: 'jira' }, runs[2], { ...runs[4], botId: 'other' }];
     expect(ids(filterRuns(withBots, { bot: 'jira' }))).toEqual(['a', 'b']);
     expect(ids(filterRuns(withBots, { bot: 'jira', routine: MANUAL_RUNS }))).toEqual(['a']);
+    expect(ids(filterRuns(withBots, { bot: NO_BOT }))).toEqual(['c']);
   });
   it('search matches the title or the ticket, case-insensitively, every term', () => {
     expect(ids(filterRuns(runs, { q: 'LOGIN' }))).toEqual(['a']);

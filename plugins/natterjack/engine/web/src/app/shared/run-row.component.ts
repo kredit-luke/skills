@@ -5,17 +5,19 @@ import { agentLabel } from '../core/agents';
 import { DataService } from '../core/data.service';
 import { dur, relTime } from '../core/util';
 import { remoteTag } from '../runs/remote';
+import { BotAvatarComponent } from './bot-avatar.component';
 import { runStatus, toReview } from './run-status';
 
 @Component({
   selector: 'dash-run-row',
-  imports: [RouterLink],
+  imports: [RouterLink, BotAvatarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // Small screens (600px = SMALL_SCREEN in core/small-screen.ts): the right-hand column goes, when it
   // ran moves to the start of the sub line, and the tags wrap on their own line under the title
   // (which keeps its ellipsis). Wider, the title and its tags share one cut-off line.
   styles: [`
     .sub-when { display: none; }
+    .rbot { display: inline-flex; vertical-align: -3px; margin-right: 5px; }
     @media (max-width: 600px) {
       .row .right { display: none; }
       .sub-when { display: inline; }
@@ -31,7 +33,7 @@ import { runStatus, toReview } from './run-status';
       @if (r.flagged) { <span class="sflag" [title]="'Flagged as needing you · ' + st().label">⚑</span> }
       @else { <span [class]="'sdot ' + st().dot" [title]="st().label"></span> }
       <div class="main">
-        <div class="title"><span class="lbl">{{ r.label }} </span><span class="tags">
+        <div class="title">@if (bot(); as b) { <dash-bot-avatar class="rbot" [bot]="b" [size]="16" [title]="'By ' + b.name" /> }<span class="lbl">{{ r.label }} </span><span class="tags">
           @if (r.flagged) { <span class="tag amber" title="You flagged this run as needing you">⚑ needs me</span> }
           @if (needsAnswer()) { <span class="tag amber">needs answer</span> }
           @if (review()) { <span class="tag review" title="Finished in the last day and not rated yet: open it and mark it Good or Needed fix if you like (it's under To review, not Focus)">to review</span> }
@@ -92,6 +94,8 @@ export class RunRowComponent {
    * A mirrored run's "remote control off" / "offline" tag, from its link (DataService.remoteLive,
    * which reads the shared clock), so "offline" appears without a reload.
    */
+  /** The bot that did the run (its avatar leads the title). */
+  readonly bot = computed(() => { const id = this.run().botId; return id ? (this.data.bots() || []).find((b) => b.id === id) || null : null; });
   readonly remoteTag = computed(() => remoteTag(this.data.remoteLive(this.run()), this.data.now()));
   /** DataService.needsAnswer: a mirrored waiting run on a link with Remote control off shows only "remote control off". */
   readonly needsAnswer = computed(() => this.data.needsAnswer(this.run()));

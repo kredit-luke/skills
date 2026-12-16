@@ -258,12 +258,12 @@ import { type RoutineDraft, blankDraft, draftFrom, draftToInput, lastSummary, wa
         }
         <div class="panel">
           <div class="panel-h"><h2>Bots</h2></div>
-          <div class="bot-list" role="list">
-            <button type="button" class="bot-item" role="listitem" [class.on]="!botId()" (click)="showBot('')">
+          <div class="bot-list" role="group" aria-label="Show the schedules of">
+            <button type="button" class="bot-item" [class.on]="!botId()" [attr.aria-pressed]="!botId()" (click)="showBot('')">
               <span class="all-ic">∗</span><span class="bn">All routines</span><span class="bc">{{ (data.routines() || []).length }}</span>
             </button>
             @for (b of bots(); track b.id) {
-              <button type="button" class="bot-item" role="listitem" [class.on]="b.id === botId()" [style.--bot]="b.color" (click)="showBot(b.id)"
+              <button type="button" class="bot-item" [class.on]="b.id === botId()" [attr.aria-pressed]="b.id === botId()" [style.--bot]="b.color" (click)="showBot(b.id)"
                 [title]="'Show the schedules of ' + b.name">
                 <dash-bot-avatar [bot]="b" [size]="24" /><span class="bn">{{ b.name }}</span><span class="bc">{{ schedulesOf(b.id) }}</span>
               </button>
