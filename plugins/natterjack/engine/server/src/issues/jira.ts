@@ -24,7 +24,7 @@ import { readConfigFile, type IssuesConfig } from "../config.ts";
 
 const REFUSED = "Jira rejected the email/API token. A scoped token needs at least the read:jira-work and read:jira-user scopes.";
 const SIGNIN_REFUSED = "Jira turned your Atlassian sign-in down. The team's Atlassian app needs the read:jira-work and read:jira-user scopes; if it has them, disconnect Atlassian and connect again.";
-import type { ConnectHelp, IssueFilter, IssueTracker, LinkedIssue, LinkedIssues, TrackerStatus } from "./index.ts";
+import type { ConnectHelp, FoundIssue, IssueFilter, IssueTracker, LinkedIssue, LinkedIssues, TrackerStatus } from "./index.ts";
 import { LINKED_LIMIT, byMarker, chunks, isIssueKey } from "./markers.ts";
 import { ACTIVITY_LIMIT, type AssignedIssue, type IssueChange, type TrackerActivity, byPriority, changesOf, isBlocked, isSince, minutesAgo, noteChange } from "./activity.ts";
 
@@ -405,6 +405,19 @@ class JiraTracker implements IssueTracker {
       }
     }
     return byMarker(markers, found, truncated);
+  }
+
+  async search(query: string, limit: number): Promise<{ issues: FoundIssue[]; truncated: boolean }> {
+    const cred = this._auth();
+    if (!cred || !this.site) throw new Error("Jira isn't connected.");
+    // Newest change first, so a cut-off list drops the quiet ones (a query's own ORDER BY wins).
+    const jql = /\border\s+by\b/i.test(query) ? query : `${query.trim() ? `(${query}) ` : ""}ORDER BY updated DESC`;
+    const res = await this._get(cred, "/rest/api/3/search/jql", { jql, fields: ["summary", "status", "updated"], maxResults: limit });
+    const issues = (res.issues || []).slice(0, limit).map((n: any) => {
+      const f = n.fields || {};
+      return { key: String(n.key), title: f.summary || "", state: f.status ? f.status.name : "", updated: String(f.updated || ""), url: this.issueUrl(n.key) || "" };
+    });
+    return { issues, truncated: !!res.nextPageToken || (res.issues || []).length > limit };
   }
 
   /** What the viewer changed since `since` (from each issue's changelog and comments) and their open assigned issues. */

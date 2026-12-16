@@ -43,6 +43,7 @@ import { claudeDir, findSession, forkSession, isInside, listSessions as listTerm
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
 import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, builderPrompt, iconPrompt, sharePrompt, svgFromAnswer } from "./bots.ts";
+import { JiraTriggers } from "./bot-triggers.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
@@ -1501,7 +1502,8 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
     agent: agentId,
     autonomous,
     botId: bot?.id,
-    automatic: trigger.startsWith("routine:"),
+    // Started by a schedule or a bot's Jira trigger, not a person: a <<ROUTINE>> block is only proposed.
+    automatic: trigger.startsWith("routine:") || trigger.startsWith("jira:"),
   });
 }
 
@@ -1547,7 +1549,8 @@ function autoCreateBotRoutine(meta: RunMeta) {
 }
 
 function botsView(): BotsResponse {
-  return { bots: bots.view() };
+  const resolved = new Map(bots.list().map((b) => [b.bot.id, b]));
+  return { bots: bots.view().map((v) => ({ ...v, jiraWatch: jiraTriggers.view(resolved.get(v.id)!) })) };
 }
 /** After a bot changed: every open page, now. */
 function botsChanged(): BotsResponse {
@@ -1613,6 +1616,28 @@ function routinesChanged(): RoutinesResponse {
   live.publish("routines", v);
   return v;
 }
+
+// Bots' Jira triggers (bot-triggers.ts): a bot's JQL, checked every few minutes; a new or changed issue starts a run of it.
+const jiraTriggers = new JiraTriggers(path.join(LEDGER_DIR, "bot-triggers.json"), {
+  bots: () => bots.list(),
+  search: (jql, limit) => {
+    const tracker = trackers.config().kind === "jira" ? trackers.get() : null;
+    if (!tracker?.search) return Promise.reject(new Error("Jira isn't this workspace's issue tracker (workspace.json issues.kind)."));
+    return tracker.search(jql, limit);
+  },
+  fire: (bot, prompt) => {
+    const sel = prompt.split("\n")[0];
+    return launchRun({ prompt, botId: bot.id, label: `${bot.name}: ${sel.replace(/^\[Jira trigger\] Your Jira search found /, "").replace(/\.$/, "")}` }, `jira:${bot.id}`).id;
+  },
+  busy: (runId) => {
+    const m = runs.get(runId);
+    if (!m) return null;
+    if (runs.live.has(runId) || m.status === "running") return "still working";
+    if (m.status === "waiting") return "waiting on your answer";
+    return null;
+  },
+});
+jiraTriggers.start();
 
 // Watches (<<WATCH>> blocks: PRs, intervals, checks): a wake-up is a reply to the run, under the same limits as yours.
 const watcher = new Watcher(runs, {
@@ -2760,6 +2785,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     const input = body.bot && typeof body.bot === "object" ? body.bot : body;
     let bot;
     try { bot = bots.save(input); } catch (e) { throw httpError(400, (e as Error).message); }
+    // A new or changed Jira search reads its baseline now, so the page shows what it finds (or why it can't).
+    const saved = bots.get(bot.id);
+    if (saved && bot.jira && jiraTriggers.isOn(saved)) await jiraTriggers.check(saved.bot);
     return sendJson(res, { ...botsChanged(), bot });
   }
   if (p === "/api/bots/icon-generate") {
@@ -2790,6 +2818,16 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       planMode: false,
     }, "manual", { addDirs: [fromDir] });
     return sendJson(res, { run }, 201);
+  }
+  const jiraMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/jira$/);
+  if (jiraMatch) {
+    // Turn a bot's Jira trigger on or off here (a team bot's starts off); on reads its baseline now.
+    const found = bots.get(jiraMatch[1]);
+    if (!found) throw httpError(404, `No bot ${jiraMatch[1]}.`);
+    if (!found.bot.jira) throw httpError(400, `${found.bot.name} has no Jira search.`);
+    jiraTriggers.setOn(found.bot.id, !!body.on);
+    if (body.on && !found.problem) await jiraTriggers.check(found.bot);
+    return sendJson(res, botsChanged());
   }
   const botMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/(delete|clear-memory|icon-remove)$/);
   if (botMatch) {

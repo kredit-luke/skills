@@ -30,3 +30,9 @@
 .btn.disabled { pointer-events: none; opacity: .5; }
 .empty { grid-column: 1 / -1; }
 .head-acts { display: inline-flex; gap: 6px; }
+.opt { text-transform: none; letter-spacing: 0; color: var(--ink-faint, var(--ink-soft)); margin-left: 6px; }
+.jira-row { display: flex; gap: 10px; align-items: flex-start; }
+.jira-row textarea { flex: 1; font-family: var(--font-mono); font-size: 12.5px; }
+.every { display: flex; flex-direction: column; gap: 4px; }
+.h.jira { display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
+.link { background: none; border: 0; padding: 0; color: var(--accent, var(--ink)); text-decoration: underline; cursor: pointer; font: inherit; margin-left: 4px; }
