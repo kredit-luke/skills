@@ -799,6 +799,24 @@ export interface BotJiraWatch {
  * to the team's bots (.claude/dashboard/bots).
  */
 export interface BotsResponse { bots: BotView[]; bot?: Bot }
+/**
+ * GET /api/dictation: local dictation (server/src/whisper.ts). POST /api/dictation/install opens a
+ * terminal that installs whisper.cpp; /model downloads the speech model (progress in `download`);
+ * /cancel stops that. POST /api/transcribe takes a raw 16 kHz mono WAV (up to 10 MB) → { text };
+ * the audio is never written to disk. Not on a hosted dashboard (`available` false).
+ */
+export interface DictationStatus {
+  available: boolean;
+  /** whisper-server's path, or null when it isn't installed. */
+  server: string | null;
+  model: 'base.en' | 'small.en';
+  modelLabel: string;
+  modelReady: boolean;
+  download: { model: string; received: number; total: number; error: string | null; done: boolean } | null;
+  running: boolean;
+  /** There's an install command for this OS (else whisper.cpp has to be built). */
+  canInstall: boolean;
+}
 /** A workspace skill, or (with `plugin`) one from an enabled Claude Code plugin, named `<plugin>:<skill>`. */
 export interface SkillInfo { name: string; description: string; argumentHint: string; plugin?: string }
 /**

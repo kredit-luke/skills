@@ -4,7 +4,8 @@ import { CommandsService } from '../core/commands.service';
 import { esc } from '../core/util';
 import { TrustedHtmlPipe } from '../core/trusted-html.pipe';
 import { lsGet, lsSet } from '../core/util';
-import { DICTATION_NOTICE_KEY, DICTATION_SILENCE_MS, type Recognizer, dictationError, dictationSupport, newRecognizer, withDictation } from '../core/dictation';
+import { DICTATION_NOTICE_KEY, DICTATION_SILENCE_MS, PauseDetector, type Recognizer, WHISPER_MAX_MS, canRecord, rms, dictationError, dictationSupport, newRecognizer, recordError, toWav16k, withDictation } from '../core/dictation';
+import { DictationService } from '../core/dictation.service';
 import { IconComponent } from './icon.component';
 
 /**
@@ -14,8 +15,12 @@ import { IconComponent } from './icon.component';
  * it (Home, Ask, the launch dialog, a run's reply box); keys the list doesn't take go
  * out on `keys`, so a box keeps its own Enter-to-send and shortcuts.
  *
- * In Chrome a mic button dictates into the box (core/dictation.ts): words appear as you speak;
- * a second click, 10 s of silence, typing, or the box being emptied (the message was sent) stops it.
+ * A mic button dictates into the box (core/dictation.ts), with this browser's engine (Settings ›
+ * Dictation). Chrome's: words appear as you speak; a second click, 10 s of silence, typing, or the
+ * box being emptied (the message was sent) stops it. Local whisper: it records until you pause
+ * after speaking (PauseDetector), click again, or 5 minutes pass; then the dashboard turns it into
+ * text on this computer and it's added at the end. Emptying the box drops a recording or a
+ * transcription still going.
  */
 @Component({
   selector: 'dash-slash-input',
@@ -34,10 +39,11 @@ import { IconComponent } from './icon.component';
           (input)="onInput($event)" (keydown)="onKey($event)" (focus)="onFocus()" (blur)="onBlur()">
       }
       @if (showMic()) {
-        <button #micBtn type="button" class="mic" [class.on]="listening()" [class.off]="support !== 'chrome'" (mousedown)="$event.preventDefault()" (click)="toggleMic()"
-          [attr.aria-pressed]="listening()" [attr.aria-label]="listening() ? 'Stop dictating' : 'Dictate'"
-          [title]="support !== 'chrome' ? 'Dictation needs Chrome (it sends the audio to Google)' : listening() ? 'Stop dictating' : 'Dictate (Chrome sends the audio to Google)'">
-          <dash-icon name="mic" />
+        <button #micBtn type="button" class="mic" [class.on]="listening()" [class.busy]="transcribing()" [class.off]="!local() && support !== 'chrome'" (mousedown)="$event.preventDefault()" (click)="toggleMic()"
+          [attr.aria-pressed]="listening()" [attr.aria-label]="transcribing() ? 'Turning it into text' : listening() ? 'Stop dictating' : 'Dictate'" [disabled]="transcribing()"
+          [title]="local() ? (transcribing() ? 'Turning it into text…' : listening() ? 'Done talking? It stops when you pause, or click to stop now' : 'Dictate: talk, then pause (turned into text on this computer)')
+            : support !== 'chrome' ? 'Dictation needs Chrome (it sends the audio to Google)' : listening() ? 'Stop dictating' : 'Dictate (Chrome sends the audio to Google)'">
+          @if (transcribing()) { <span class="spin mic-spin" aria-hidden="true"></span> } @else { <dash-icon name="mic" /> }
         </button>
       }
       @if (open()) {
@@ -77,8 +83,12 @@ import { IconComponent } from './icon.component';
         </div>
       </div>
     }
-    @if (listening()) {
+    @if (listening() && local()) {
+      <div class="ac-hint mic-hint"><span class="rec-dot" aria-hidden="true"></span>Listening… just pause when you're done and it turns into text (or click the mic to stop now).</div>
+    } @else if (listening()) {
       <div class="ac-hint mic-hint">Listening… click the mic to stop (it stops by itself after 10 s of silence).</div>
+    } @else if (transcribing()) {
+      <div class="ac-hint mic-hint"><span class="spin" aria-hidden="true"></span> Turning it into text…</div>
     } @else if (micError()) {
       <div class="ac-hint mic-hint bad">{{ micError() }}</div>
     }
@@ -94,6 +104,10 @@ import { IconComponent } from './icon.component';
     .ml .mic { top: auto; bottom: 8px; transform: none; }
     .mic:hover { background: var(--paper-2); color: var(--ink); }
     .mic.off { opacity: .45; }
+    .mic.busy { cursor: progress; background: var(--paper-2); }
+    .mic .mic-spin { width: 16px; height: 16px; vertical-align: middle; }
+    .mic-hint { display: flex; align-items: center; gap: 6px; }
+    .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #DC2626; flex-shrink: 0; animation: mic-pulse 1.4s ease-in-out infinite; }
     .mic.on { background: #DC2626; color: #fff; animation: mic-pulse 1.4s ease-in-out infinite; }
     .mic dash-icon { width: 18px; height: 18px; }
     .mic-hint { font-size: 12px; color: var(--ink-soft); }
@@ -124,9 +138,24 @@ export class SlashInputComponent implements OnDestroy {
   /** Keydowns the list didn't use (Enter to send, Shift+Enter, ↑ to edit...): the host's own shortcuts. */
   readonly keys = output<KeyboardEvent>();
 
+  private readonly dict = inject(DictationService);
   readonly support = dictationSupport();
-  readonly showMic = computed(() => this.dictation() && this.support !== 'none' && !this.readonly() && !this.disabled());
+  private readonly recordable = canRecord();
+  /** This browser dictates with the dashboard's local whisper (Settings › Dictation). */
+  readonly local = computed(() => this.dict.engine() === 'whisper');
+  readonly showMic = computed(() => this.dictation() && (this.local() ? this.recordable : this.support !== 'none') && !this.readonly() && !this.disabled());
   readonly listening = signal(false);
+  /** A local recording is being turned into text. */
+  readonly transcribing = signal(false);
+  private recorder: MediaRecorder | null = null;
+  private stream: MediaStream | null = null;
+  private maxTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Listens to the microphone's loudness to stop when the person pauses. */
+  private meter: { ctx: AudioContext; timer: ReturnType<typeof setInterval> } | null = null;
+  /** Bumped by a cancel: a recording or transcription from before it is dropped. */
+  private take = 0;
+  /** A local recording is starting (loading the status, or the browser asking for the mic). */
+  private starting = false;
   readonly micError = signal('');
   /** The one-time notice that the audio goes to Google (until it's accepted in this browser). */
   readonly notice = signal(false);
@@ -138,9 +167,9 @@ export class SlashInputComponent implements OnDestroy {
 
   constructor() {
     // The box emptied while listening (the message went, or was cleared): cancel, so a late result can't refill it.
-    effect(() => { if (this.value() === '' && untracked(this.listening)) this.cancelMic(); });
+    effect(() => { if (this.value() === '' && (untracked(this.listening) || untracked(this.transcribing) || this.starting)) this.cancelMic(); });
     // The box went read-only or disabled (the Stop button is gone with the mic): cancel too.
-    effect(() => { if (!this.showMic() && untracked(this.listening)) this.cancelMic(); });
+    effect(() => { if (!this.showMic() && (untracked(this.listening) || untracked(this.transcribing) || this.starting)) this.cancelMic(); });
   }
 
   ngOnDestroy(): void { this.cancelMic(); }
@@ -165,6 +194,11 @@ export class SlashInputComponent implements OnDestroy {
   }
 
   toggleMic(): void {
+    if (this.local()) {
+      if (this.listening()) this.stopRecording();
+      else if (!this.transcribing() && !this.starting) void this.startRecording();
+      return;
+    }
     if (this.listening()) { this.stopMic(); return; }
     if (this.support !== 'chrome') { this.micError.set('Dictation needs Chrome: it sends the audio to Google. Open the dashboard in Chrome to dictate.'); return; }
     if (lsGet(DICTATION_NOTICE_KEY) !== '1') { this.notice.set(true); setTimeout(() => this.noticeOk()?.nativeElement.focus()); return; }
@@ -211,8 +245,100 @@ export class SlashInputComponent implements OnDestroy {
     this.rec?.stop();
   }
 
+  /** Local dictation: record until the mic is clicked again (or WHISPER_MAX_MS). */
+  private async startRecording(): Promise<void> {
+    this.micError.set('');
+    // This start's generation, taken before any await: a cancel meanwhile (the box emptied, the
+    // page left) bumps it, and each step after an await gives up.
+    const take = ++this.take;
+    this.starting = true;
+    try { await this.record(take); } finally { if (take === this.take) this.starting = false; }
+  }
+
+  private async record(take: number): Promise<void> {
+    const status = this.dict.status() || (await this.dict.load());
+    if (take !== this.take) return;
+    if (!status?.available) { this.micError.set('Local dictation needs the dashboard on this computer.'); return; }
+    if (!this.dict.whisperReady()) { this.micError.set('Local dictation isn\'t set up yet: install it and download its model in Settings › Dictation.'); return; }
+    let stream: MediaStream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { this.micError.set(recordError(e)); return; }
+    // Cancelled (or the box went away) while the browser asked for the mic.
+    if (take !== this.take || !this.showMic()) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const chunks: Blob[] = [];
+    const rec = new MediaRecorder(stream);
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.onstop = () => void this.transcribe(take, new Blob(chunks, { type: rec.mimeType }));
+    this.recorder = rec;
+    this.stream = stream;
+    rec.start();
+    this.listening.set(true);
+    this.maxTimer = setTimeout(() => this.stopRecording(), WHISPER_MAX_MS);
+    this.watchForPause(stream);
+    this.focus();
+  }
+
+  /** Stop by itself when the person pauses after speaking (or never speaks), like a voice assistant. */
+  private watchForPause(stream: MediaStream): void {
+    try {
+      const ctx = new AudioContext();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      const pause = new PauseDetector();
+      const timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        const said = pause.feed(rms(buf), performance.now());
+        if (said === 'done') this.stopRecording();
+        else if (said === 'nothing') { this.releaseRecorder(true); this.micError.set('Nothing was heard. Click the mic and start talking.'); }
+      }, 100);
+      this.meter = { ctx, timer };
+    } catch { /* no level meter: the mic still stops on a click or after 5 minutes */ }
+  }
+
+  /** The mic clicked again: stop recording; onstop sends it to be turned into text. */
+  private stopRecording(): void {
+    this.releaseRecorder(false);
+  }
+
+  /** Stop the recorder and give the mic back; `drop`: onstop does nothing. */
+  private releaseRecorder(drop: boolean): void {
+    if (this.maxTimer) clearTimeout(this.maxTimer);
+    this.maxTimer = null;
+    if (this.meter) { clearInterval(this.meter.timer); void this.meter.ctx.close().catch(() => {}); this.meter = null; }
+    const rec = this.recorder;
+    this.recorder = null;
+    if (rec) {
+      if (drop) rec.onstop = null;
+      if (rec.state !== 'inactive') rec.stop();
+    }
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    this.listening.set(false);
+  }
+
+  private async transcribe(take: number, recording: Blob): Promise<void> {
+    if (take !== this.take) return;
+    this.transcribing.set(true);
+    try {
+      const text = await this.dict.transcribe(await toWav16k(recording));
+      if (take !== this.take) return; // the box was emptied or the mic cancelled meanwhile
+      if (text) this.value.set(withDictation(this.value(), text));
+      else this.micError.set('Nothing was heard.');
+      this.focus();
+    } catch (e) {
+      if (take === this.take) this.micError.set((e as Error).message);
+    } finally {
+      if (take === this.take) this.transcribing.set(false);
+    }
+  }
+
   /** Stop at once and drop anything still on its way (the text in the box no longer matches it). */
   private cancelMic(): void {
+    this.take++;
+    this.starting = false;
+    this.transcribing.set(false);
+    this.releaseRecorder(true);
     this.clearSilence();
     const rec = this.rec;
     this.rec = null;
@@ -266,7 +392,8 @@ export class SlashInputComponent implements OnDestroy {
     this.value.set((e.target as HTMLInputElement).value);
     // Typing while dictating ends the dictation: Chrome would otherwise resend a phrase that's
     // already in the box. Click the mic again to go on.
-    if (this.listening()) this.cancelMic();
+    // Local dictation adds its text at the end when it's done, so typing meanwhile is fine.
+    if (this.listening() && !this.local()) this.cancelMic();
     this.refresh();
   }
 

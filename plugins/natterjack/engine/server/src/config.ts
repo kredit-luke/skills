@@ -78,6 +78,8 @@ export interface WorkspaceConfig {
   codeHost: { kind: string; ciRepos: string[]; ciBranch: string; orgs: string[] };
   brand: { logo: string | null; logoAlt: string | null; favicon: string | null };
   copy: Record<string, any>;
+  /** Local dictation (whisper.ts): the team's own words (product, customer and tool names) so whisper spells them right. */
+  dictation: { words: string[] };
   /**
    * What the reader profile (people who read the code but don't build or run it)
    * doesn't see: nav pages by route ("apps", "workspaces", ...) and project skills by
@@ -260,6 +262,7 @@ export function workspaceConfig(): WorkspaceConfig {
     },
     brand: { logo: strOrNull(brand.logo), logoAlt: strOrNull(brand.logoAlt) || name, favicon: strOrNull(brand.favicon) },
     copy: raw.copy && typeof raw.copy === "object" ? raw.copy : {},
+    dictation: { words: strList(raw.dictation && raw.dictation.words, []) },
     profiles: { reader: readerProfile },
     roles: roleList(raw.roles, readerProfile),
     rolesConfigured: hasRoles(raw.roles),
