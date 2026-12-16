@@ -68,8 +68,9 @@ export function pickModel(hw: Pick<Hardware, "memoryGb" | "gpus"> | null): Whisp
 export function whisperInstallCommand(home = whisperHome(), platform = process.platform): string | null {
   if (platform === "darwin") return "brew install whisper-cpp";
   if (platform !== "win32") return null;
-  // A PowerShell command: Windows paths whatever OS built it (the tests run everywhere).
-  const bin = path.win32.join(home, "bin");
+  // A PowerShell command: Windows paths whatever OS built it (the tests run everywhere), each
+  // quote PowerShell ends a single-quoted string on doubled (C:\Users\O'Neil).
+  const bin = psQuoted(path.win32.join(home, "bin"));
   // Downloads the pinned build, refuses it unless the hash matches, and keeps only Release/'s files.
   return [
     `$ErrorActionPreference = 'Stop'`,
@@ -83,6 +84,11 @@ export function whisperInstallCommand(home = whisperHome(), platform = process.p
     `Remove-Item -Recurse -Force $zip, $tmp`,
     `Write-Host 'whisper.cpp ${WHISPER_BUILD} is installed in ${bin}'`,
   ].join("; ");
+}
+
+/** Text for inside a PowerShell single-quoted string: its quote characters (' and the curly ones it also accepts) doubled. */
+export function psQuoted(s: string): string {
+  return s.replace(/['\u2018\u2019\u201A\u201B]/g, (q) => q + q);
 }
 
 /** whisper-server: the one installed here, else one on PATH (Homebrew's), else null. */
@@ -151,9 +157,13 @@ export class Whisper {
   private base: string | null = null;
   private starting: Promise<string> | null = null;
   private idle: NodeJS.Timeout | null = null;
+  /** Bumped by stop(): a start from before it gives up. */
+  private gen = 0;
   /** Overridable in tests. */
   findServer: () => string | null;
   fetch: typeof fetch = (input, init) => fetch(input, init);
+  spawnServer: (exe: string, args: string[]) => ChildProcess = (exe, args) =>
+    spawn(exe, args, { cwd: path.dirname(exe), stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
 
   constructor(home = whisperHome()) {
     this.home = home;
@@ -197,25 +207,29 @@ export class Whisper {
   private async _download(name: WhisperModelName, dl: ModelDownload, signal: AbortSignal): Promise<void> {
     const m = WHISPER_MODELS[name];
     const file = this.modelFile(name);
-    const part = `${file}.part`;
+    // Its own temporary file: another workspace's dashboard may be downloading the same model.
+    const part = `${file}.${process.pid}-${crypto.randomBytes(4).toString("hex")}.part`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const res = await this.fetch(m.url, { signal });
     if (!res.ok || !res.body) throw new Error(`The model download failed (HTTP ${res.status}).`);
     const hash = crypto.createHash("sha256");
-    const out = fs.createWriteStream(part);
+    // Awaited writes: a full disk or a permission error is this download's error, not a crash.
+    let out: fs.promises.FileHandle | null = null;
     try {
+      out = await fs.promises.open(part, "w");
       for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
         hash.update(chunk);
         dl.received += chunk.length;
         if (dl.received > m.bytes) throw new Error("The model download is bigger than expected.");
-        if (!out.write(chunk)) await new Promise<void>((r) => out.once("drain", () => r()));
+        await out.write(chunk);
       }
-      await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())));
+      await out.close();
+      out = null;
       if (dl.received !== m.bytes || hash.digest("hex") !== m.sha256) throw new Error("The downloaded model doesn't match the expected file.");
       fs.renameSync(part, file);
       dl.done = true;
     } catch (e) {
-      out.destroy();
+      await out?.close().catch(() => {});
       fs.rmSync(part, { force: true });
       throw signal.aborted ? new Error("Download cancelled.") : e;
     }
@@ -230,30 +244,34 @@ export class Whisper {
   }
 
   private async _start(): Promise<string> {
+    const gen = this.gen;
     const exe = this.findServer();
     if (!exe) throw new Error("whisper.cpp isn't installed: set it up in Settings › Dictation.");
     if (!this.modelReady()) throw new Error("The speech model isn't downloaded yet: download it in Settings › Dictation.");
     const port = await freePort();
+    if (gen !== this.gen) throw new Error("Dictation stopped.");
     const threads = Math.max(1, Math.min(8, os.cpus().length - 1));
-    const proc = spawn(exe, ["-m", this.modelFile(), "--host", "127.0.0.1", "--port", String(port), "-t", String(threads)], {
-      cwd: path.dirname(exe), stdio: ["ignore", "ignore", "pipe"], windowsHide: true,
-    });
+    const proc = this.spawnServer(exe, ["-m", this.modelFile(), "--host", "127.0.0.1", "--port", String(port), "-t", String(threads)]);
     let err = "";
     proc.stderr?.on("data", (d) => { err = (err + d).slice(-2000); });
     let exited = false;
     proc.on("exit", () => { exited = true; if (this.proc === proc) { this.proc = null; this.base = null; } });
     proc.on("error", (e) => { exited = true; err = e.message; });
+    // Tracked from now, not once it's ready: stop() (or the dashboard exiting) while the model loads kills it.
+    this.proc = proc;
     const base = `http://127.0.0.1:${port}`;
     const until = Date.now() + 60_000;
     while (Date.now() < until) {
+      if (gen !== this.gen) throw new Error("Dictation stopped.");
       if (exited) throw new Error(`whisper-server stopped: ${err.trim().split("\n").slice(-2).join(" ") || "no output"}`);
       try {
         const r = await this.fetch(`${base}/health`, { signal: AbortSignal.timeout(1000) });
-        if (r.ok) { this.proc = proc; this.base = base; return base; }
+        if (r.ok && gen === this.gen && this.proc === proc) { this.base = base; this.armIdle(); return base; }
       } catch { /* still loading */ }
       await new Promise((r) => setTimeout(r, 300));
     }
-    proc.kill();
+    if (this.proc === proc) this.stop();
+    else proc.kill();
     throw new Error("whisper-server didn't start within a minute.");
   }
 
@@ -283,6 +301,7 @@ export class Whisper {
   }
 
   stop(): void {
+    this.gen++; // a start still waiting for the model can't publish a stopped server
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
     const p = this.proc;

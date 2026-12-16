@@ -2617,6 +2617,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (req.method !== "POST") return sendError(res, 405, "Method not allowed");
   if (req.headers["x-dash-token"] !== DASH_TOKEN) return sendError(res, 403, "Missing or stale token; reload the page.");
   if (p === "/api/transcribe") {
+    // Raw-body routes come before the hosted check below: refuse here, before reading the recording.
+    if (HOSTED) return sendError(res, 403, "Local dictation runs on the dashboard's own computer, not on a hosted dashboard.");
     // The raw WAV (16 kHz mono, from the page): held in memory for this request only, never written to disk.
     const wav = await readRawBody(req, TRANSCRIBE_MAX_BYTES, "A recording can be up to about 5 minutes.");
     try {

@@ -7,7 +7,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { WHISPER_BUILD, WHISPER_MODELS, WHISPER_WIN_ZIP_SHA256, Whisper, cleanTranscript, findWhisperServer, isWav, pickModel, whisperInstallCommand, whisperPrompt } from "../src/whisper.ts";
+import { EventEmitter } from "node:events";
+import { WHISPER_BUILD, WHISPER_MODELS, WHISPER_WIN_ZIP_SHA256, Whisper, cleanTranscript, findWhisperServer, isWav, pickModel, psQuoted, whisperInstallCommand, whisperPrompt } from "../src/whisper.ts";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dash-whisper-"));
 after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} });
@@ -36,6 +37,9 @@ test("whisperInstallCommand: Windows gets the pinned build, refused unless its h
   assert.ok(win.includes(WHISPER_WIN_ZIP_SHA256));
   assert.match(win, /-ne '[0-9a-f]{64}'\) \{ Remove-Item \$zip; throw/);
   assert.ok(win.includes("C:\\Users\\a\\.natterjack\\whisper\\bin"));
+  // A home with a quote in it stays inside PowerShell's single-quoted strings.
+  assert.equal(psQuoted("C:\\Users\\O'Neil \u2019x"), "C:\\Users\\O''Neil \u2019\u2019x");
+  assert.ok(whisperInstallCommand("C:\\Users\\O'Neil\\.natterjack\\whisper", "win32")!.includes("'C:\\Users\\O''Neil\\.natterjack\\whisper\\bin'"));
   assert.equal(whisperInstallCommand("/h", "darwin"), "brew install whisper-cpp");
   assert.equal(whisperInstallCommand("/h", "linux"), null);
 });
@@ -138,4 +142,42 @@ test("transcribe: says what's missing before starting, then sends the WAV with t
   await assert.rejects(() => w.transcribe(wav()), /answered 500: model failed/);
   answer = { status: 200, body: JSON.stringify({ error: "bad audio" }) };
   await assert.rejects(() => w.transcribe(wav()), /bad audio/);
+});
+
+test("two dashboards downloading the same model don't share a temporary file", async () => {
+  const m = WHISPER_MODELS["base.en"];
+  const saved = { bytes: m.bytes, sha256: m.sha256 };
+  after(() => Object.assign(m, saved));
+  const good = crypto.randomBytes(8192);
+  m.bytes = good.length;
+  m.sha256 = crypto.createHash("sha256").update(good).digest("hex");
+  const home = fs.mkdtempSync(path.join(TMP, "home-"));
+  const a = new Whisper(home), b = new Whisper(home);
+  a.fetch = streaming(good);
+  b.fetch = streaming(good);
+  a.downloadModel();
+  b.downloadModel();
+  const [sa, sb] = [await settled(a), await settled(b)];
+  assert.equal(sa.download!.error, null);
+  assert.equal(sb.download!.error, null);
+  assert.deepEqual(fs.readFileSync(a.modelFile()), good);
+  assert.deepEqual(fs.readdirSync(path.join(home, "models")), ["ggml-base.en.bin"]);
+});
+
+test("a whisper-server still loading its model is tracked: stopping kills it, and it's never published", async () => {
+  const home = fs.mkdtempSync(path.join(TMP, "home-"));
+  const w = new Whisper(home);
+  w.findServer = () => path.join(home, "whisper-server");
+  w.modelReady = () => true;
+  const killed: string[] = [];
+  const fake = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: () => { killed.push("kill"); fake.emit("exit"); return true; } });
+  w.spawnServer = () => fake as any;
+  w.fetch = (async () => { throw new Error("still loading"); }) as typeof fetch;
+  const pending = w.transcribe(wav());
+  for (let i = 0; i < 100 && !(w as any).proc; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal((w as any).proc, fake, "tracked from spawn, before it's ready");
+  w.stop();
+  await assert.rejects(pending, /Dictation stopped/);
+  assert.deepEqual(killed, ["kill"]);
+  assert.equal(w.status().running, false);
 });

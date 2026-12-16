@@ -148,6 +148,8 @@ export class SlashInputComponent implements OnDestroy {
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped by a cancel: a recording or transcription from before it is dropped. */
   private take = 0;
+  /** A local recording is starting (loading the status, or the browser asking for the mic). */
+  private starting = false;
   readonly micError = signal('');
   /** The one-time notice that the audio goes to Google (until it's accepted in this browser). */
   readonly notice = signal(false);
@@ -159,9 +161,9 @@ export class SlashInputComponent implements OnDestroy {
 
   constructor() {
     // The box emptied while listening (the message went, or was cleared): cancel, so a late result can't refill it.
-    effect(() => { if (this.value() === '' && (untracked(this.listening) || untracked(this.transcribing))) this.cancelMic(); });
+    effect(() => { if (this.value() === '' && (untracked(this.listening) || untracked(this.transcribing) || this.starting)) this.cancelMic(); });
     // The box went read-only or disabled (the Stop button is gone with the mic): cancel too.
-    effect(() => { if (!this.showMic() && (untracked(this.listening) || untracked(this.transcribing))) this.cancelMic(); });
+    effect(() => { if (!this.showMic() && (untracked(this.listening) || untracked(this.transcribing) || this.starting)) this.cancelMic(); });
   }
 
   ngOnDestroy(): void { this.cancelMic(); }
@@ -188,7 +190,7 @@ export class SlashInputComponent implements OnDestroy {
   toggleMic(): void {
     if (this.local()) {
       if (this.listening()) this.stopRecording();
-      else if (!this.transcribing()) void this.startRecording();
+      else if (!this.transcribing() && !this.starting) void this.startRecording();
       return;
     }
     if (this.listening()) { this.stopMic(); return; }
@@ -240,10 +242,18 @@ export class SlashInputComponent implements OnDestroy {
   /** Local dictation: record until the mic is clicked again (or WHISPER_MAX_MS). */
   private async startRecording(): Promise<void> {
     this.micError.set('');
+    // This start's generation, taken before any await: a cancel meanwhile (the box emptied, the
+    // page left) bumps it, and each step after an await gives up.
+    const take = ++this.take;
+    this.starting = true;
+    try { await this.record(take); } finally { if (take === this.take) this.starting = false; }
+  }
+
+  private async record(take: number): Promise<void> {
     const status = this.dict.status() || (await this.dict.load());
+    if (take !== this.take) return;
     if (!status?.available) { this.micError.set('Local dictation needs the dashboard on this computer.'); return; }
     if (!this.dict.whisperReady()) { this.micError.set('Local dictation isn\'t set up yet: install it and download its model in Settings › Dictation.'); return; }
-    const take = ++this.take;
     let stream: MediaStream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { this.micError.set(recordError(e)); return; }
     // Cancelled (or the box went away) while the browser asked for the mic.
@@ -299,6 +309,7 @@ export class SlashInputComponent implements OnDestroy {
   /** Stop at once and drop anything still on its way (the text in the box no longer matches it). */
   private cancelMic(): void {
     this.take++;
+    this.starting = false;
     this.transcribing.set(false);
     this.releaseRecorder(true);
     this.clearSilence();
