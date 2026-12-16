@@ -316,7 +316,7 @@ export class AppComponent implements OnInit {
   readonly navBots = computed(() => {
     const bots = (this.data.bots() || []).filter((b) => !b.problem);
     const last = new Map<string, string>(), running = new Map<string, number>(), waiting = new Map<string, number>();
-    for (const r of this.data.runs()) {
+    for (const r of this.data.activityRuns()) {
       if (!r.botId) continue;
       if ((last.get(r.botId) || '') < r.startedAt) last.set(r.botId, r.startedAt);
       if (r.status === 'running') running.set(r.botId, (running.get(r.botId) || 0) + 1);

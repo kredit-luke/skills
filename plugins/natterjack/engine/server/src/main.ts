@@ -963,8 +963,19 @@ function adoptingSince(on: boolean): number | null {
   }
   return since;
 }
-/** Sessions auto-adopt couldn't take, for the life of the process. */
+/** Sessions auto-adopt doesn't take: too big ones (for the life of the process) and deleted runs' (kept in ADOPT_DELETED). */
 const adoptRefused = new Set<string>();
+/** Session ids of deleted adopted runs, newest last, so a restart doesn't adopt them again. */
+const ADOPT_DELETED = path.join(LEDGER_DIR, "adopt-deleted.json");
+const ADOPT_DELETED_MAX = 2000;
+try { for (const id of JSON.parse(fs.readFileSync(ADOPT_DELETED, "utf-8"))) if (typeof id === "string") adoptRefused.add(id); } catch { /* none yet */ }
+function rememberDeletedSessions(ids: string[]): void {
+  if (!ids.length) return;
+  let kept: string[] = [];
+  try { kept = JSON.parse(fs.readFileSync(ADOPT_DELETED, "utf-8")).filter((x: unknown) => typeof x === "string"); } catch {}
+  const all = [...new Set([...kept, ...ids])].slice(-ADOPT_DELETED_MAX);
+  try { fs.writeFileSync(ADOPT_DELETED, JSON.stringify(all)); } catch { /* best effort: this process still refuses them */ }
+}
 function sweepSessions() {
   if (HOSTED || sessionSweeping) return;
   sessionSweeping = true;
@@ -1415,12 +1426,15 @@ function setRunPlanMode(id: string, on: boolean): RunMeta {
 
 /**
  * POST /api/runs/delete { ids } and /api/runs/delete-older { days, dryRun? }: runs gone for good.
- * A deleted terminal session isn't taken over again by auto-adopt (for the life of this process).
+ * A deleted terminal session isn't taken over again by auto-adopt (remembered in ADOPT_DELETED).
+ * The ids come from the request (capped there) or from the age cleanup's own selection.
  */
 function deleteRuns(ids: string[]): DeleteRunsResponse {
-  if (ids.length > 5000) throw httpError(400, "Too many runs at once (5000 at most).");
   const { deleted, skipped } = runs.delete(ids);
-  for (const r of deleted) if (r.adoptedFrom && r.sessionId) adoptRefused.add(r.sessionId);
+  const sessions = deleted.filter((r) => r.adoptedFrom && r.sessionId).map((r) => r.sessionId!);
+  for (const id of sessions) adoptRefused.add(id);
+  rememberDeletedSessions(sessions);
+  remoteLink?.noteDeleted(deleted.map((r) => r.id));
   if (deleted.length) { usage.invalidate(); live.refresh("runs"); live.refresh("overview"); live.refresh("routines"); }
   return { count: deleted.length, deleted: deleted.length, skipped };
 }
@@ -2664,7 +2678,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   const body = await readJsonBody(req);
 
   // Before the per-run routes: "/api/runs/delete" would otherwise read as a run called "delete".
-  if (p === "/api/runs/delete") return sendJson(res, deleteRuns(Array.isArray(body.ids) ? body.ids.map(String) : []) satisfies DeleteRunsResponse);
+  if (p === "/api/runs/delete") {
+    const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+    if (ids.length > 5000) throw httpError(400, "Too many runs at once (5000 at most).");
+    return sendJson(res, deleteRuns(ids) satisfies DeleteRunsResponse);
+  }
   if (p === "/api/runs/delete-older") {
     const days = Number(body.days);
     if (!Number.isInteger(days) || days < 1 || days > 3650) throw httpError(400, "Days is a whole number from 1 to 3650.");

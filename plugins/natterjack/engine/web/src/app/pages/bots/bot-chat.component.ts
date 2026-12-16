@@ -49,6 +49,8 @@ const RECENT = 6;
           </div>
         </div>
 
+        <!-- Keyed by the bot, so going to another bot starts a new box: its attachments don't carry over. -->
+        @for (k of [b.id]; track k) {
         <form class="panel box" (submit)="$event.preventDefault(); send()"
           (paste)="att.paste($event)" (dragover)="att.dragOver($event)" (drop)="att.drop($event)">
           <dash-slash-input [multiline]="true" [rows]="3" [value]="q()" (valueChange)="q.set($event); error.set('')" (keys)="onKey($event)" [autofocus]="true"
@@ -65,6 +67,7 @@ const RECENT = 6;
             <button class="btn primary" type="submit" [disabled]="busy() || att.uploading() || !q().trim()">{{ busy() ? 'Starting…' : 'Send' }}</button>
           </div>
         </form>
+        }
         <div class="hint">Enter to send · Shift+Enter for a new line. Each message starts a new run as {{ b.name }}; reply on a run to continue it.</div>
 
         <div class="recent">
@@ -109,7 +112,7 @@ export class BotChatComponent implements OnInit {
   readonly bot = computed(() => (this.data.bots() || []).find((b) => b.id === this.id()) || null);
   readonly summary = computed(() => { const b = this.bot(); return b ? llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : '') : ''; });
   /** Its runs here, newest first (the dashboard's loaded runs: the latest 200). */
-  readonly runs = computed(() => this.data.runs().filter((r) => r.botId === this.id()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)));
+  readonly runs = computed(() => this.data.activityRuns().filter((r) => r.botId === this.id()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)));
   readonly recent = computed(() => this.runs().slice(0, RECENT));
   readonly workspaces = computed(() => this.data.deck()?.workspaces || []);
 
@@ -131,7 +134,8 @@ export class BotChatComponent implements OnInit {
   snippet(r: RunMeta): string { return runSnippet(r); }
 
   onKey(e: KeyboardEvent): void {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void this.send(); }
+    // Not while an IME is composing: its Enter picks a candidate.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void this.send(); }
   }
 
   async send(): Promise<void> {

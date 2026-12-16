@@ -285,7 +285,7 @@
       }
       <!-- Hidden, not removed, while the backlog loads: it lays out, so the box can be at its end when shown. -->
       <div class="transcript-body" #transcriptBody [class.loading]="backlogLoading()">
-        <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: thread().items }" />
+        <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: thread().items, live: true }" />
         @if (!thread().items.length && !backlogLoading()) {
           <div class="empty">{{ r.status === 'running' ? 'Starting…' : 'No transcript recorded.' }}</div>
         }
@@ -310,8 +310,10 @@
   <div class="panel"><div class="empty" style="padding:3rem">Loading…</div></div>
 }
 
-<ng-template #itemsTpl let-items>
+<!-- live: these items can still be running (the transcript, or a subagent that is): only then does the last one show a spinner. -->
+<ng-template #itemsTpl let-items let-tplLive="live">
   @for (it of items | stepGroups; track it.key; let lastIt = $last) {
+    @let itLive = tplLive && lastIt;
     @switch (it.kind) {
       @case ('text') { <div class="ev text md tight" [innerHTML]="it.text | md:'paths' | trustedHtml"></div> }
       @case ('sys') { <div class="ev sys">{{ it.text }}</div> }
@@ -332,10 +334,10 @@
         </div>
         }
       }
-      @case ('tool') { <ng-container *ngTemplateOutlet="toolTpl; context: { $implicit: it, live: lastIt }" /> }
+      @case ('tool') { <ng-container *ngTemplateOutlet="toolTpl; context: { $implicit: it, live: itLive }" /> }
       @case ('steps') {
         <!-- Back-to-back tool calls as one row; the rows themselves are only built once it's opened. -->
-        @let g = stepInfo(it.tools, lastIt);
+        @let g = stepInfo(it.tools, itLive);
         <div class="ev steps" [class.open]="isOpen(it.key)" [class.err]="g.failed">
           <button type="button" class="steps-h" [attr.aria-expanded]="isOpen(it.key)" (click)="toggle(it.key)">
             <span class="arrow" [class.open]="isOpen(it.key)" aria-hidden="true">&#9654;</span>
@@ -348,7 +350,7 @@
           </button>
           @if (isOpen(it.key)) {
             <div class="steps-b">
-              @for (t of it.tools; track t.key) { <ng-container *ngTemplateOutlet="toolTpl; context: { $implicit: t, live: lastIt }" /> }
+              @for (t of it.tools; track t.key) { <ng-container *ngTemplateOutlet="toolTpl; context: { $implicit: t, live: itLive }" /> }
             </div>
           }
         </div>
@@ -374,7 +376,7 @@
           @if (isOpen(it.key)) {
             <div class="agent-b">
               @if (c.prompt) { <details class="instr" #instr><summary (click)="instr.open || stopFollowing()">Instructions</summary><div class="prompt-box">{{ c.prompt }}</div></details> }
-              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: c.items }" />
+              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: c.items, live: c.status === 'running' || c.status === 'starting' }" />
               @if (!c.items.length) { <div class="empty">No steps recorded{{ c.status === 'running' ? ' yet' : '' }}.</div> }
             </div>
           }

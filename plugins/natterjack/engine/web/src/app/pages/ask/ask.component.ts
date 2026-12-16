@@ -128,7 +128,7 @@ export class AskComponent implements OnInit {
   readonly docSources = computed(() => this.data.docSites().filter((s) => s.searchable));
   readonly useDocs = signal<ReadonlySet<string>>(new Set(readDocsPref()));
   /** Your latest questions (Ask runs no bot did), newest first, from the loaded runs. */
-  readonly recent = computed(() => this.data.runs().filter((r) => r.trigger === 'ask' && !r.botId).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 6));
+  readonly recent = computed(() => this.data.activityRuns().filter((r) => r.trigger === 'ask' && !r.botId).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 6));
   readonly noBot = NO_BOT;
   status(r: RunMeta) { return runStatus(r); }
   when(r: RunMeta): string { return relTime(r.endedAt || r.turnStartedAt || r.startedAt); }
@@ -184,7 +184,7 @@ export class AskComponent implements OnInit {
   }
 
   onKey(e: KeyboardEvent): void {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.submit(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.submit(); }
   }
 
   async submit(): Promise<void> {

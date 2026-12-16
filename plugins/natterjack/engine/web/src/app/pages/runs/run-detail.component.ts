@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnDestroy, af
 import { NgTemplateOutlet } from '@angular/common';
 import type { BotsResponse, Continuation, DeniedConnection, IssueDetail, RoutinesResponse, RunDetail, RunEvent, RunMeta, RunOutput, SendToHostedResponse, TerminalResponse } from '../../../../../shared/api';
 import { daysLabel, formatMinutes, parseDuration } from '../../../../../shared/loops';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../../core/api.service';
 import { DataService, normaliseRun } from '../../core/data.service';
 import { agentLabel, isRoutedModel } from '../../core/agents';
@@ -71,6 +71,7 @@ export class RunDetailComponent implements OnDestroy {
   readonly api = inject(ApiService);
   private readonly data = inject(DataService);
   private readonly toast = inject(ToastService);
+  private readonly router = inject(Router);
   private readonly small = inject(SmallScreenService).matches;
   private readonly injector = inject(Injector);
 
@@ -429,6 +430,15 @@ export class RunDetailComponent implements OnDestroy {
       es.close();
       this.es = null;
       this.data.loadRuns();
+    });
+    // Deleted (here, from the cleanup, or in another tab): let it go and leave it.
+    es.addEventListener('deleted', () => {
+      if (this.es !== es) return;
+      this.closeStream();
+      if (this.contTimer) { clearInterval(this.contTimer); this.contTimer = null; }
+      this.toast.show('This run was deleted');
+      this.data.loadRuns();
+      if (this.runId() === id) void this.router.navigate(['/runs'], { queryParamsHandling: 'preserve' });
     });
     es.onerror = () => {
       if (this.es !== es) return;

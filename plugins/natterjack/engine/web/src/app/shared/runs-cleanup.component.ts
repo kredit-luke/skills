@@ -67,6 +67,7 @@ export class RunsCleanupComponent implements OnInit, OnDestroy {
 
   setDays(v: string): void {
     const n = Math.round(Number(v));
+    this.seq++; // a count still on its way is for the old days: drop it
     this.count.set(null);
     this.error.set('');
     if (this.timer) clearTimeout(this.timer);
