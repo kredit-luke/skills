@@ -243,6 +243,8 @@ export interface RunMeta {
   watch?: RunWatch | null;
   /** The last routine Claude proposed in this run (a <<ROUTINE>> block). */
   routineProposal?: RoutineProposal | null;
+  /** The last bot Claude proposed in this run (a <<BOT>> block, from Build with Claude). */
+  botProposal?: BotProposal | null;
   /**
    * Messages typed while Claude was working. When a turn ends as succeeded or failed they
    * go together as the next turn (also when it ends with a question, if queueAutoSend is
@@ -391,6 +393,18 @@ export interface RoutineProposal {
 }
 
 /**
+ * A bot Claude proposed by ending a turn with a <<BOT>> block. Nothing is saved until you click
+ * Create bot on the run page (POST /api/bots/from-run), which sets `botId`.
+ */
+export interface BotProposal {
+  bot: BotInput;
+  proposedAt: string;
+  /** Why the block couldn't be used (the run page says so instead of offering Create). */
+  error?: string | null;
+  botId?: string | null;
+}
+
+/**
  * A file sent with a prompt or reply. Served at GET /api/runs/:id/files/:file.
  * `path` is where Claude read it from.
  */
@@ -518,6 +532,8 @@ export interface LaunchRequest {
   autonomous?: boolean;
   /** Run as this bot (Bot.id): its agent, model, effort, workspace and permissions fill in what the launch leaves out. */
   botId?: string;
+  /** Build with Claude: the run works out a new bot with you and ends with a <<BOT>> block (RunMeta.botProposal). */
+  botBuilder?: boolean;
 }
 
 /** POST /api/runs/:id/reply  { text, attachments? } → { run }   409 while a turn is running or after hand-off */
@@ -758,6 +774,9 @@ export interface BotView extends Bot {
  * Icons: POST /api/bots/:id/icon (the raw PNG, WebP or SVG, up to 256 KB), /icon-remove, and
  * POST /api/bots/icon-generate { name, description?, instructions? } → { svg } (Claude draws one;
  * nothing is saved until it's uploaded). GET /api/bots/:id/icon serves it.
+ * POST /api/bots/from-run { runId } creates the bot a run proposed → BotsResponse & { bot, run }.
+ * POST /api/bots/:id/share → { run }: starts a run that opens a pull request adding one of yours
+ * to the team's bots (.claude/dashboard/bots).
  */
 export interface BotsResponse { bots: BotView[]; bot?: Bot }
 /** A workspace skill, or (with `plugin`) one from an enabled Claude Code plugin, named `<plugin>:<skill>`. */

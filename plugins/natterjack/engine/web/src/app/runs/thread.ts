@@ -29,7 +29,7 @@
 import type { Attachment } from '../../../../shared/api';
 import { stripBlock, type BlockTag } from '../../../../shared/blocks';
 
-const BLOCK_TAGS: BlockTag[] = ['QUESTION', 'WATCH', 'ROUTINE'];
+const BLOCK_TAGS: BlockTag[] = ['QUESTION', 'WATCH', 'ROUTINE', 'BOT'];
 
 export type AgentStatus ='starting' | 'running' | 'completed' | 'failed' | 'stopped';
 

@@ -42,7 +42,7 @@ import { IMPLEMENT_PROMPT, REPLYABLE, RunManager, TERMINAL_QUIET_MS, httpError, 
 import { claudeDir, findSession, forkSession, isInside, listSessions as listTerminalSessions, suggestFolders, type SessionInfo } from "./sessions.ts";
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
-import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, iconPrompt, svgFromAnswer } from "./bots.ts";
+import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, builderPrompt, iconPrompt, sharePrompt, svgFromAnswer } from "./bots.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
@@ -1416,7 +1416,8 @@ function cancelRun(id: string): void {
 }
 
 /** Validate a launch request and start the run. Throws with a user-facing message. */
-function launchRun(body: LaunchRequest, trigger: string): RunMeta {
+/** `addDirs`: more folders the run may read and write (the dashboard's own launches, never a request's). */
+function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: string[] } = {}): RunMeta {
   // As a bot: its settings fill in what the launch leaves out (a routine's own model or effort still wins).
   const found = body.botId ? bots.get(String(body.botId)) : null;
   if (body.botId && !found) throw httpError(400, `Unknown bot ${body.botId}`);
@@ -1475,9 +1476,14 @@ function launchRun(body: LaunchRequest, trigger: string): RunMeta {
 
   return runs.start({
     docSources: docs.keys,
-    extraPrompt: [bot ? botPrompt(bot, bots.memoryFile(bot.id)) : null, docs.note].filter(Boolean).join("\n\n") || null,
+    extraPrompt: [
+      bot ? botPrompt(bot, bots.memoryFile(bot.id)) : null,
+      // Build with Claude: it works the bot out with you and ends with a <<BOT>> block (not as a bot itself).
+      !bot && body.botBuilder === true ? builderPrompt({ workspaces: listWorkspaces().map((w) => w.slug) }) : null,
+      docs.note,
+    ].filter(Boolean).join("\n\n") || null,
     // A memory fix edits Claude's memory folder, outside the workspace: any agent's sandbox may write there.
-    addDirs: [...(body.trigger === "memory" ? [...docs.addDirs, memory.dir] : docs.addDirs), ...(botDir ? [botDir] : [])],
+    addDirs: [...(body.trigger === "memory" ? [...docs.addDirs, memory.dir] : docs.addDirs), ...(botDir ? [botDir] : []), ...(extra.addDirs || [])],
     presetId: preset ? preset.id : null,
     label: runLabel(preset ? `${preset.label}${argText ? ` · ${argText}` : ""}` : body.label, prompt),
     prompt,
@@ -2738,6 +2744,17 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     const routine = routines.save({ ...proposal.routine, ...edits, id: undefined });
     return sendJson(res, { routine, run: runs.markRoutineCreated(meta.id, routine.id), ...routinesChanged() });
   }
+  if (p === "/api/bots/from-run") {
+    // Create the bot Claude proposed in a run (its <<BOT>> block). A personal bot; share it later.
+    const meta = runs.get(String(body.runId || ""));
+    const proposal = meta?.botProposal;
+    if (!meta || !proposal) throw httpError(404, "This run hasn't proposed a bot.");
+    if (proposal.error) throw httpError(400, proposal.error);
+    if (proposal.botId && bots.get(proposal.botId)) throw httpError(409, "That bot was already created.");
+    let bot;
+    try { bot = bots.save({ ...proposal.bot, id: undefined }); } catch (e) { throw httpError(400, (e as Error).message); }
+    return sendJson(res, { ...botsChanged(), bot, run: runs.markBotCreated(meta.id, bot.id) });
+  }
   // Bots: yours are created, changed and deleted here; the team's change through a PR.
   if (p === "/api/bots") {
     const input = body.bot && typeof body.bot === "object" ? body.bot : body;
@@ -2754,6 +2771,25 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       answer = await askClaude(iconPrompt({ name, description: String(body.description || "").slice(0, 200), instructions: String(body.instructions || "") }), { model: "haiku", timeoutMs: 90_000 });
     } catch (e) { throw httpError(502, `Couldn't draw one: ${(e as Error).message}`); }
     try { return sendJson(res, { svg: svgFromAnswer(answer) }); } catch (e) { throw httpError(502, (e as Error).message); }
+  }
+  const shareMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/share$/);
+  if (shareMatch) {
+    // Share to team: a run opens a PR adding the bot's folder to .claude/dashboard/bots (git and gh,
+    // the workspace's conventions). Nothing changes here until that PR merges.
+    const found = bots.get(shareMatch[1]);
+    if (!found) throw httpError(404, `No bot ${shareMatch[1]}.`);
+    if (found.source === "team") throw httpError(400, `${found.bot.name} is already the team's.`);
+    if (found.problem) throw httpError(400, `Fix it first: ${found.problem}`);
+    const fromDir = path.join(bots.personalDir, found.bot.id);
+    const teamDir = path.relative(MAIN_WORKSPACE_PATH, bots.teamDir) || bots.teamDir;
+    const run = launchRun({
+      prompt: sharePrompt(found.bot, { fromDir, teamDir }),
+      label: `Share ${found.bot.name} with the team`,
+      workspace: "main",
+      permissionMode: "auto",
+      planMode: false,
+    }, "manual", { addDirs: [fromDir] });
+    return sendJson(res, { run }, 201);
   }
   const botMatch = p.match(/^\/api\/bots\/([a-z0-9-]+)\/(delete|clear-memory|icon-remove)$/);
   if (botMatch) {

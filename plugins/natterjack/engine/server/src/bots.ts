@@ -388,3 +388,48 @@ export function botPrompt(bot: Bot, memoryFile: string): string {
     `When the person asks you to do something on a schedule, end your turn with a <<ROUTINE>> block as the dashboard's rules describe: it becomes one of your schedules, and each time it fires a new run of yours starts with these instructions and your memory. Write its prompt as the task for that run. You can have several schedules; propose one per turn.`,
   ].join("\n\n");
 }
+
+/** The built-in icons a bot can pick (web/src/app/shared/icon.component.ts BOT_ICONS). */
+export const BUILT_IN_BOT_ICONS = ["bot", "issues", "reviews", "bug", "code", "chart", "mail", "chat", "calendar", "meetings", "shield", "rocket", "star", "check", "flag", "heart", "eye", "search", "bolt", "docs", "people", "infrastructure", "package", "sun"];
+
+/**
+ * The system prompt of a "Build with Claude" run (LaunchRequest.botBuilder): Claude works out the
+ * bot with the person and ends with a <<BOT>> block. Nothing is created until they click Create
+ * bot on the run page, where the block shows as a card.
+ */
+export function builderPrompt(opts: { workspaces: string[] }): string {
+  return [
+    `You are helping the person set up a dashboard bot: a named agent with its own instructions, LLM and memory, which they can message and give schedules to. Each message or schedule starts a new run of it; a memory file carries it from run to run.`,
+    `Work it out with them, one question block at a time (the dashboard's rules above say how to ask). Settle: what the bot is for and what "done" looks like for one run; which repos, tools or connectors it needs (check the ones it would use are there and signed in, read-only); how much it may do without asking (read-only by default; changes only if they want it to make them); and a short name. If they already said enough, don't ask again: propose. Schedules come later: once the bot exists they message it ("every weekday at 9, …") and it sets them up itself.`,
+    `Then end your turn with exactly one block, the bot as JSON:`,
+    `<<BOT>>\n{"name":"Jira watch","description":"Items waiting on my answer","color":"#0ea5e9","icon":"issues","agent":"claude","model":"sonnet","effort":"low","planMode":true,"instructions":"…"}\n<</BOT>>`,
+    [
+      `Fields:`,
+      `- name (required, up to 40 characters) and description (one line, optional).`,
+      `- color: #rrggbb.`,
+      `- icon: one of ${BUILT_IN_BOT_ICONS.join(", ")}. (They can upload or generate one later.)`,
+      `- agent: claude (default), copilot or codex; model and effort only if the job needs something other than the defaults. A cheap model and low effort suit routine checks.`,
+      `- planMode: true for a bot that only reads and reports; leave it out (and set "permissionMode":"acceptEdits" only if they asked) for one that changes things.`,
+      opts.workspaces.length > 1 ? `- workspace: one of ${opts.workspaces.join(", ")}, only if it should always work in that one.` : null,
+      `- instructions (required): what the bot does on each run, written to the bot as "you". Say where to look, what to check, what to report and in what shape, what it must never do, and what to keep in its memory file between runs (what it has already handled). Plain Markdown, as long as the job needs and no longer.`,
+    ].filter(Boolean).join("\n"),
+    `The block is a proposal: the run page shows it as a card and nothing is saved until they click Create bot. If they want changes, they reply and you end that turn with a new block. Don't write any bot files yourself.`,
+  ].join("\n\n");
+}
+
+/**
+ * The prompt of a Share to team run: open a pull request that adds one of your bots to the team's
+ * folder. The run does it with git and gh like any change, so the workspace's own conventions
+ * (branch names, signed commits, PR template) apply.
+ */
+export function sharePrompt(bot: Bot, opts: { fromDir: string; teamDir: string }): string {
+  const from = opts.fromDir.replace(/\\/g, "/");
+  const to = opts.teamDir.replace(/\\/g, "/");
+  return [
+    `Share the dashboard bot "${bot.name}" (${bot.id}) with the team by opening a pull request that adds it to the team's bots.`,
+    `1. Follow this repository's own conventions for branches, commits and pull requests (CLAUDE.md, CONTRIBUTING, a PR template). Start a new branch from the up-to-date default branch; don't commit to it directly.`,
+    `2. Copy bot.json, instructions.md and the icon file (icon.svg, icon.png or icon.webp, if there is one) from ${from}/ to ${to}/${bot.id}/. Never copy memory.md or anything else from that folder: memory is personal. Don't change the files' content.`,
+    `3. Commit only that folder, push the branch, and open the pull request. Its description says what the bot does (from its description and instructions), which LLM it runs on, and that once it merges everyone gets it on the Bots page.`,
+    `4. Don't merge it. Reply with the pull request's link. Once it merges, the team's copy replaces this personal one (same id); the person's memory for it stays.`,
+  ].join("\n");
+}

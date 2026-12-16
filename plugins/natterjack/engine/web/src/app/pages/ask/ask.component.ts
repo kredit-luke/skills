@@ -29,13 +29,17 @@ function readDocsPref(): string[] {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './ask.component.scss',
   template: `
-    <dash-page-header eyebrow="Ask" title="Ask about the workspace" sub="Starts a run in the repo with the agent you pick. Plan mode (read-only) is on by default — turn it off below, or later from the run, if it should make changes." />
+    @if (builder()) {
+      <dash-page-header eyebrow="Bots" title="Build a bot with Claude" sub="Say what the bot should do. Claude asks what it needs to know, then proposes the bot (name, color, icon, LLM and instructions) on the run page; nothing is saved until you click Create bot." />
+    } @else {
+      <dash-page-header eyebrow="Ask" title="Ask about the workspace" sub="Starts a run in the repo with the agent you pick. Plan mode (read-only) is on by default — turn it off below, or later from the run, if it should make changes." />
+    }
     <div class="ask-layout">
       <div class="col">
         <form class="panel ask-box" (submit)="$event.preventDefault(); submit()"
           (paste)="att.paste($event)" (dragover)="att.dragOver($event)" (drop)="att.drop($event)">
           <dash-slash-input [multiline]="true" [rows]="5" [value]="q()" (valueChange)="onInput($event)" (keys)="onKey($event)" [autofocus]="true"
-            [placeholder]="api.copy('askPlaceholder', 'e.g. How does sign-in work, end to end? Where is the session timeout set?')" />
+            [placeholder]="builder() ? 'e.g. Every weekday morning, check Jira for issues waiting on my answer and list them with links' : api.copy('askPlaceholder', 'e.g. How does sign-in work, end to end? Where is the session timeout set?')" />
           <dash-attach #att />
           <div class="ask-opts">
             <label>Workspace
@@ -43,7 +47,7 @@ function readDocsPref(): string[] {
                 @for (w of data.deck()?.workspaces || []; track w.slug) { <option [value]="w.slug" [selected]="w.slug === ws()">{{ w.name }}</option> }
               </select>
             </label>
-            @if (bots().length) {
+            @if (bots().length && !builder()) {
               <label class="bot-pick">As
                 <span class="bot-sel">
                   @if (bot(); as b) { <dash-bot-avatar [bot]="b" [size]="22" /> }
@@ -60,7 +64,9 @@ function readDocsPref(): string[] {
             } @else {
               <dash-agent-fields [(agent)]="agent" [(modelId)]="model" [(effort)]="effort" />
             }
-            <label class="chk"><input type="checkbox" [checked]="useRefs()" (change)="useRefs.set($any($event.target).checked)"> Point it at the matches</label>
+            @if (!builder()) {
+              <label class="chk"><input type="checkbox" [checked]="useRefs()" (change)="useRefs.set($any($event.target).checked)"> Point it at the matches</label>
+            }
             @if (!bot()) {
               <label class="chk" title="The agent can read and answer but not change anything until this is off.">
                 <input type="checkbox" [checked]="planMode()" (change)="planMode.set($any($event.target).checked)"> Plan mode (read-only)
@@ -101,6 +107,8 @@ export class AskComponent implements OnInit {
   readonly planMode = signal(true);
   /** Ask as this bot (?bot=<id>, the Bots page's Message): its instructions and memory go with the question. */
   readonly botId = signal('');
+  /** ?builder (the Bots page's Build with Claude): the run works out a new bot and proposes it. */
+  readonly builder = signal(false);
   readonly bots = computed<BotView[]>(() => (this.data.bots() || []).filter((b) => !b.problem));
   readonly bot = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
   /** Searchable docs sources (Confluence, …): ticked ones are remembered in this browser. */
@@ -114,6 +122,7 @@ export class AskComponent implements OnInit {
   private readonly att = viewChild<AttachComponent>('att');
 
   ngOnInit(): void {
+    this.builder.set(this.route.snapshot.queryParamMap.has('builder'));
     const q = this.route.snapshot.queryParamMap.get('q');
     if (q) { this.q.set(q); this.runSearch(); }
     const bot = this.route.snapshot.queryParamMap.get('bot');
@@ -180,15 +189,16 @@ export class AskComponent implements OnInit {
     const q = this.q().trim();
     if (!q || this.busy()) return;
     if (this.timer) { clearTimeout(this.timer); await this.runSearch(); }
-    const prompt = this.useRefs() ? askPrompt(q, this.search()?.results || []) : q;
+    const prompt = this.useRefs() && !this.builder() ? askPrompt(q, this.search()?.results || []) : q;
     const att = this.att();
     if (att?.uploading()) { this.error.set('Wait for the files to finish uploading.'); return; }
     // No budgetUsd: the server applies a cap only when it's turned on in Settings.
-    const bot = this.bot();
+    const bot = this.builder() ? null : this.bot();
     // As a bot, only the workspace goes with the message: the server takes the LLM, effort and access from the bot.
     const body: LaunchRequest = bot
       ? { prompt, workspace: this.ws(), botId: bot.id, trigger: 'bot', attachments: att?.ids() || [] }
       : { prompt, workspace: this.ws(), agent: this.agent(), model: this.model(), effort: this.effort() as LaunchRequest['effort'], planMode: this.planMode(), permissionMode: 'auto', trigger: 'ask', attachments: att?.ids() || [] };
+    if (this.builder()) { body.botBuilder = true; body.label = 'New bot: ' + q.split('\n')[0].slice(0, 60); }
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));
     if (docs.length) body.docSources = docs;
     this.busy.set(true);
