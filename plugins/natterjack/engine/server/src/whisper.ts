@@ -68,7 +68,8 @@ export function pickModel(hw: Pick<Hardware, "memoryGb" | "gpus"> | null): Whisp
 export function whisperInstallCommand(home = whisperHome(), platform = process.platform): string | null {
   if (platform === "darwin") return "brew install whisper-cpp";
   if (platform !== "win32") return null;
-  const bin = path.join(home, "bin");
+  // A PowerShell command: Windows paths whatever OS built it (the tests run everywhere).
+  const bin = path.win32.join(home, "bin");
   // Downloads the pinned build, refuses it unless the hash matches, and keeps only Release/'s files.
   return [
     `$ErrorActionPreference = 'Stop'`,
