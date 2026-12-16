@@ -225,7 +225,7 @@ test("autoCreatesRoutine: only a bot's routine, proposed in a turn a person star
 
 // The command line is recorded where it's built (a Windows .cmd shim can't pass multi-line rules through cmd.exe).
 const FAKE = `
-console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", total_cost_usd: 0, num_turns: 1 }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: process.env.FAKE_RESULT || "done", total_cost_usd: 0, num_turns: 1 }));
 `;
 
 before(() => {
@@ -307,6 +307,23 @@ test("applyBotBlock: a bad block says why, and no block leaves the last proposal
   const quiet = { id: "r3" } as RunMeta;
   applyBotBlock(quiet, 'Like this:\n```\n<<BOT>>{"name":"x","instructions":"y"}<</BOT>>\n```');
   assert.equal(quiet.botProposal, undefined);
+});
+
+test("a builder turn: markers quoted in the proposed bot's instructions aren't this turn's question, watch or routine", async () => {
+  const ledger = fs.mkdtempSync(path.join(TMP, "ledger-"));
+  const runs = new RunManager(ledger);
+  const instructions = "End by asking with <<QUESTION>>{\"questions\":[]}<</QUESTION>>, schedule with <<ROUTINE>>{\"label\":\"x\",\"prompt\":\"y\",\"every\":\"1h\"}<</ROUTINE>> and watch with <<WATCH>>{\"every\":\"30m\",\"prompt\":\"z\"}<</WATCH>>.";
+  process.env.FAKE_RESULT = "Here it is.\n<<BOT>>" + JSON.stringify({ name: "Asker", instructions }) + "<</BOT>>";
+  after(() => { delete process.env.FAKE_RESULT; });
+  let m = runs.start({ prompt: "Make me a bot.", cwd: ledger });
+  m = await settled(runs, m.id);
+  delete process.env.FAKE_RESULT;
+  assert.equal(m.status, "succeeded", "not waiting on the bot's own question");
+  assert.equal(m.question ?? null, null);
+  assert.equal(m.routineProposal ?? null, null);
+  assert.equal(m.watch ?? null, null);
+  assert.equal(m.botProposal!.error, null);
+  assert.equal(m.botProposal!.bot.instructions, instructions);
 });
 
 test("builderPrompt names the block, every built-in icon, and the workspaces only when there's a choice", () => {

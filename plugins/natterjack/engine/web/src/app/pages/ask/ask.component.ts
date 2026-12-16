@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal, linkedSignal, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
 import type { AgentId, BotView, LaunchRequest, RunMeta, SearchResponse } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
@@ -108,7 +109,9 @@ export class AskComponent implements OnInit {
   /** Ask as this bot (?bot=<id>, the Bots page's Message): its instructions and memory go with the question. */
   readonly botId = signal('');
   /** ?builder (the Bots page's Build with Claude): the run works out a new bot and proposes it. */
-  readonly builder = signal(false);
+  // Read live: the sidebar's Ask link goes to /ask on this same component, which leaves builder mode.
+  private readonly params = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
+  readonly builder = computed(() => this.params().has('builder'));
   readonly bots = computed<BotView[]>(() => (this.data.bots() || []).filter((b) => !b.problem));
   readonly bot = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
   /** Searchable docs sources (Confluence, …): ticked ones are remembered in this browser. */
@@ -122,7 +125,6 @@ export class AskComponent implements OnInit {
   private readonly att = viewChild<AttachComponent>('att');
 
   ngOnInit(): void {
-    this.builder.set(this.route.snapshot.queryParamMap.has('builder'));
     const q = this.route.snapshot.queryParamMap.get('q');
     if (q) { this.q.set(q); this.runSearch(); }
     const bot = this.route.snapshot.queryParamMap.get('bot');

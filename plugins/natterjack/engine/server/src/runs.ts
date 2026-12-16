@@ -1152,7 +1152,7 @@ export class RunManager {
       if (ev.type === "result" && typeof ev.result === "string") {
         if (ev.result.trim()) rawFinalText = ev.result;
         // A <<BOT>> block is the whole proposal (shown as a card): not the run's one-line summary.
-        ev.result = stripBlock(stripBlock(stripBlock(ev.result, "QUESTION"), "WATCH"), "BOT").trim();
+        ev.result = stripBlock(stripBlock(stripBlock(ev.result, "BOT"), "QUESTION"), "WATCH").trim();
       }
 
       watchBackground(watch, ev);
@@ -1186,6 +1186,8 @@ export class RunManager {
       const current = this.get(meta.id);
       if (current) { meta.handedOffAt = current.handedOffAt; meta.verdict = current.verdict; meta.watch = current.watch; meta.routineProposal = current.routineProposal; meta.botProposal = current.botProposal; }
 
+      // A proposed bot's instructions may quote the other blocks' markers: they aren't this turn's own.
+      const controlText = stripBlock(rawFinalText, "BOT");
       meta.endedAt = new Date().toISOString();
       meta.durationMs = (meta.durationMs || 0) + (Date.parse(meta.endedAt) - Date.parse(meta.turnStartedAt!));
       if (live.stopping === "handoff") {
@@ -1196,7 +1198,7 @@ export class RunManager {
         meta.status = "failed";
         meta.error = `Could not start ${agent.label}: ${spawnErr.message}`;
       } else {
-        const question = rawFinalText.includes("<<QUESTION>>") ? parseQuestion(rawFinalText) : null;
+        const question = controlText.includes("<<QUESTION>>") ? parseQuestion(controlText) : null;
         if (question) {
           meta.status = "waiting";
           meta.question = question;
@@ -1211,7 +1213,7 @@ export class RunManager {
         }
       }
       if (meta.status === "handedOff") endWatch(meta, "Continued in a terminal.");
-      else { applyWatchBlock(meta, rawFinalText); applyRoutineBlock(meta, rawFinalText); applyBotBlock(meta, rawFinalText); }
+      else { applyWatchBlock(meta, controlText); applyRoutineBlock(meta, controlText); applyBotBlock(meta, rawFinalText); }
       this._save(meta);
       this.onFinish(meta);
       // An adopted run: read past this turn's own lines now (once, not on every poll), taking in
