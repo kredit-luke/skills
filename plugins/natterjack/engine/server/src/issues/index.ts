@@ -91,7 +91,17 @@ export interface IssueTracker {
    * the tracker can't say: the page then leaves the tracker out. Rejects when the tracker fails.
    */
   activity?(since: string): Promise<TrackerActivity>;
+  /**
+   * The issues a query in the tracker's own language finds (JQL for Jira), most recently updated
+   * first, up to `limit`: what a bot's Jira trigger watches. `truncated` when there were more.
+   * Rejects when it isn't connected or the query fails. Leave it out when the tracker has no
+   * query language.
+   */
+  search?(query: string, limit: number): Promise<{ issues: FoundIssue[]; truncated: boolean }>;
 }
+
+/** An issue a search found, with when it last changed (the tracker's own timestamp, compared as text). */
+export interface FoundIssue { key: string; title: string; state: string; updated: string; url: string }
 
 /** An issue found by a marker in its description. key is the board's id for it. */
 export interface LinkedIssue { key: string; url: string; title: string; state: string }

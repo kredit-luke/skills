@@ -21,6 +21,11 @@ const NAME_MAX = 40;
 const DESCRIPTION_MAX = 200;
 const INSTRUCTIONS_MAX = 20000;
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const JQL_MAX = 2000;
+/** How often a bot's Jira trigger runs its search (minutes). */
+export const JIRA_EVERY_DEFAULT = 5;
+export const JIRA_EVERY_MIN = 2;
+export const JIRA_EVERY_MAX = 1440;
 const ICON_RE = /^[a-z][a-z0-9-]{0,30}$/;
 const AGENTS = ["claude", "copilot", "codex"];
 /** Efforts Copilot and Codex take besides Claude's (main.ts AGENT_EFFORTS). */
@@ -208,6 +213,15 @@ export function checkBot(input: any): Bot {
     out.permissionMode = mode as Bot["permissionMode"];
   }
   if (input.planMode === true) out.planMode = true;
+  if (input.jira != null && input.jira !== "") {
+    const jql = str(input.jira?.jql);
+    if (jql) {
+      if (jql.length > JQL_MAX) throw new Error(`The Jira search is longer than ${JQL_MAX} characters.`);
+      const every = input.jira.everyMinutes == null || input.jira.everyMinutes === "" ? JIRA_EVERY_DEFAULT : Number(input.jira.everyMinutes);
+      if (!Number.isInteger(every) || every < JIRA_EVERY_MIN || every > JIRA_EVERY_MAX) throw new Error(`Check Jira every ${JIRA_EVERY_MIN} to ${JIRA_EVERY_MAX} minutes.`);
+      out.jira = { jql, everyMinutes: every };
+    }
+  }
   return out;
 }
 
@@ -411,6 +425,7 @@ export function builderPrompt(opts: { workspaces: string[] }): string {
       `- agent: claude (default), copilot or codex; model and effort only if the job needs something other than the defaults. A cheap model and low effort suit routine checks.`,
       `- planMode: true for a bot that only reads and reports; leave it out (and set "permissionMode":"acceptEdits" only if they asked) for one that changes things.`,
       opts.workspaces.length > 1 ? `- workspace: one of ${opts.workspaces.join(", ")}, only if it should always work in that one.` : null,
+      `- jira: {"jql":"…","everyMinutes":5}, only for a bot that should wake when Jira issues change (e.g. ones waiting on the person). The dashboard runs the JQL every few minutes and starts a run listing the issues that are new in the results or changed; the instructions then say what to do with them. everyMinutes ${JIRA_EVERY_MIN} to ${JIRA_EVERY_MAX}.`,
       `- instructions (required): what the bot does on each run, written to the bot as "you". Say where to look, what to check, what to report and in what shape, what it must never do, and what to keep in its memory file between runs (what it has already handled). Plain Markdown, as long as the job needs and no longer.`,
     ].filter(Boolean).join("\n"),
     `The block is a proposal: the run page shows it as a card and nothing is saved until they click Create bot. If they want changes, they reply and you end that turn with a new block. Don't write any bot files yourself.`,

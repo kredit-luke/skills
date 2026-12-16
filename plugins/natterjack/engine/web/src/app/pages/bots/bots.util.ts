@@ -1,4 +1,4 @@
-import type { AgentId, BotInput, BotView, Effort, PermissionMode } from '../../../../../shared/api';
+import type { AgentId, BotInput, BotJiraWatch, BotView, Effort, PermissionMode } from '../../../../../shared/api';
 
 /** The colors offered first on the form (any #rrggbb works). */
 export const BOT_COLORS = ['#6366f1', '#0ea5e9', '#14b8a6', '#22c55e', '#eab308', '#f97316', '#ef4444', '#ec4899', '#a855f7', '#64748b'];
@@ -20,10 +20,16 @@ export interface BotDraft {
   workspace: string;
   access: BotAccess;
   instructions: string;
+  /** Its Jira trigger: a JQL (empty = none), checked every `jiraEvery` minutes. */
+  jql: string;
+  jiraEvery: number;
 }
 
+/** How often a new Jira trigger checks, in minutes (the server's default). */
+export const JIRA_EVERY_DEFAULT = 5;
+
 export function blankBot(agent: AgentId = 'claude'): BotDraft {
-  return { id: null, name: '', description: '', color: BOT_COLORS[0], icon: 'bot', agent, model: '', effort: '', workspace: '', access: 'auto', instructions: '' };
+  return { id: null, name: '', description: '', color: BOT_COLORS[0], icon: 'bot', agent, model: '', effort: '', workspace: '', access: 'auto', instructions: '', jql: '', jiraEvery: JIRA_EVERY_DEFAULT };
 }
 
 export function botDraftFrom(b: BotView): BotDraft {
@@ -39,6 +45,8 @@ export function botDraftFrom(b: BotView): BotDraft {
     workspace: b.workspace || '',
     access: b.planMode || b.permissionMode === 'plan' ? 'plan' : b.permissionMode === 'acceptEdits' ? 'acceptEdits' : 'auto',
     instructions: b.instructions,
+    jql: b.jira?.jql || '',
+    jiraEvery: b.jira?.everyMinutes || JIRA_EVERY_DEFAULT,
   };
 }
 
@@ -54,6 +62,7 @@ export function botDraftToInput(d: BotDraft): BotInput {
   if (d.workspace) out.workspace = d.workspace;
   if (d.access === 'plan') out.planMode = true;
   else out.permissionMode = d.access as PermissionMode;
+  if (d.jql.trim()) out.jira = { jql: d.jql.trim(), everyMinutes: Number(d.jiraEvery) || JIRA_EVERY_DEFAULT };
   return out;
 }
 
@@ -65,6 +74,16 @@ export function botReadOnly(b: Pick<BotView, 'planMode' | 'permissionMode'>): bo
 /** "Claude Code · sonnet · low", for a bot's card. */
 export function llmSummary(b: Pick<BotView, 'agent' | 'model' | 'effort'>, agentLabel: (id: AgentId) => string): string {
   return [agentLabel(b.agent || 'claude'), b.model ? b.model.replace(/^(local|team)\//, '') : 'default model', b.effort].filter(Boolean).join(' · ');
+}
+
+/** A bot's Jira trigger on its card: "Checks Jira every 5 min · 3 issues · last checked 09:05". */
+export function jiraWatchLabel(every: number, w: BotJiraWatch, time: (iso: string) => string): string {
+  if (!w.on) return `Jira trigger off here (every ${every} min when on)`;
+  const parts = [`Checks Jira every ${every} min`];
+  if (w.error) return `${parts[0]} · last check failed`;
+  if (w.count !== null) parts.push(w.count === 1 ? '1 issue' : `${w.count} issues`);
+  parts.push(w.checkedAt ? `checked ${time(w.checkedAt)}` : 'not checked yet');
+  return parts.join(' · ');
 }
 
 /** A file size in words: "1.2 KB". */

@@ -11,7 +11,7 @@ import { AgentFieldsComponent } from '../../shared/agent-fields.component';
 import { BotAvatarComponent } from '../../shared/bot-avatar.component';
 import { BOT_ICONS, IconComponent } from '../../shared/icon.component';
 import { PageHeaderComponent } from '../../shared/page-header.component';
-import { BOT_COLORS, type BotDraft, blankBot, botDraftFrom, botDraftToInput, llmSummary, sizeLabel } from './bots.util';
+import { BOT_COLORS, type BotDraft, blankBot, botDraftFrom, botDraftToInput, jiraWatchLabel, llmSummary, sizeLabel } from './bots.util';
 
 /** An icon picked on the form that isn't saved yet: an upload, or one Claude drew. */
 interface PendingIcon { blob: Blob; url: string }
@@ -101,6 +101,19 @@ interface PendingIcon { blob: Blob; url: string }
             <textarea name="instructions" rows="9" [(ngModel)]="d.instructions" required
               placeholder="What the bot is for and how it works. E.g. Find Jira issues in KREDIT that are waiting on my answer (I'm mentioned in the last comment, or they're assigned to me in Ticket Review), summarise each in a line with its link, and say which are oldest. Don't change anything in Jira."></textarea>
           </label>
+          <div class="full field">
+            <span class="fl">Jira trigger <span class="opt">optional</span></span>
+            <div class="jira-row">
+              <textarea name="jql" rows="2" [(ngModel)]="d.jql" maxlength="2000" aria-label="Jira search (JQL)"
+                placeholder='e.g. assignee = currentUser() AND status = "Waiting for Answer"'></textarea>
+              <label class="every">Every
+                <select name="jiraEvery" [(ngModel)]="d.jiraEvery" [disabled]="!d.jql.trim()">
+                  @for (m of everyOptions; track m) { <option [ngValue]="m">{{ m < 60 ? m + ' min' : m / 60 + ' h' }}</option> }
+                </select>
+              </label>
+            </div>
+            <span class="hint-inline">The dashboard runs this search and starts a run of the bot when an issue joins the results or one in them changes. What already matches when you save doesn't count.</span>
+          </div>
           <p class="full note">The instructions go into every run the bot does, with its memory file, which it reads first and updates last. To schedule it, message the bot ("every weekday at 9, …") or add a routine for it on the Loops page.</p>
           <div class="full form-foot">
             <span class="form-err">{{ error() }}</span>
@@ -127,6 +140,14 @@ interface PendingIcon { blob: Blob; url: string }
               {{ schedulesOf(b.id) === 1 ? '1 schedule' : schedulesOf(b.id) + ' schedules' }}
               · {{ b.memoryBytes ? 'remembers ' + size(b.memoryBytes) : 'no memory yet' }}
             </div>
+            @if (b.jira && b.jiraWatch; as w) {
+              <div class="h jira" [title]="b.jira.jql">
+                {{ jiraLabel(b.jira.everyMinutes, w) }}
+                @if (w.lastRunId) { · <a [routerLink]="['/runs', w.lastRunId]">last run</a> }
+                <button class="link" (click)="setJira(b, !w.on)" [disabled]="busy() === b.id">{{ w.on ? 'Turn off' : 'Turn on' }}</button>
+              </div>
+              @if (w.on && w.error) { <div class="h bad">Jira: {{ w.error }}</div> }
+            }
             @if (b.problem) { <div class="h bad">Can't run: {{ b.problem }}</div> }
             <div class="acts">
               <a class="btn sm primary" routerLink="/ask" [queryParams]="{ bot: b.id }" [class.disabled]="!!b.problem">Message</a>
@@ -159,6 +180,7 @@ export class BotsComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
 
   readonly colors = BOT_COLORS;
+  readonly everyOptions = [2, 5, 10, 15, 30, 60, 240, 1440];
   readonly icons = BOT_ICONS;
   readonly draft = signal<BotDraft | null>(null);
   /** Agent, model and effort live outside the draft: the shared fields component binds them. */
@@ -212,6 +234,22 @@ export class BotsComponent implements OnInit, OnDestroy {
 
   llm(b: BotView): string { return llmSummary(b, agentLabel); }
   size(n: number): string { return sizeLabel(n); }
+  jiraLabel(every: number, w: NonNullable<BotView['jiraWatch']>): string {
+    return jiraWatchLabel(every, w, (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  }
+
+  /** Turn its Jira trigger on or off on this dashboard (a team bot's starts off). On reads what matches now. */
+  async setJira(b: BotView, on: boolean): Promise<void> {
+    this.busy.set(b.id);
+    try {
+      this.data.applyBots(await this.api.post<BotsResponse>(`/api/bots/${b.id}/jira`, { on }));
+      this.toast.show(on ? `${b.name} is watching Jira` : `${b.name} stopped watching Jira`);
+    } catch (e) {
+      this.toast.error((e as Error).message);
+    } finally {
+      this.busy.set(null);
+    }
+  }
   schedulesOf(id: string): number { return (this.data.routines() || []).filter((r) => r.bot === id).length; }
   touch(): void { this.version.update((n) => n + 1); }
 

@@ -756,6 +756,12 @@ export interface Bot {
   planMode?: boolean;
   /** What it does and how: added to the system prompt of every turn it runs. */
   instructions: string;
+  /**
+   * Its Jira trigger: the dashboard runs this JQL every `everyMinutes` and starts a run of the bot
+   * when an issue joins the results or one in them changes. On for your own bots; a team bot's is
+   * off until you turn it on (POST /api/bots/:id/jira { on }).
+   */
+  jira?: { jql: string; everyMinutes: number };
 }
 /** POST /api/bots { bot } body: one of yours to create (no id) or replace. Team bots change through a PR. */
 export type BotInput = Omit<Bot, 'id'> & { id?: string };
@@ -768,6 +774,20 @@ export interface BotView extends Bot {
   memoryBytes: number;
   /** Its uploaded or generated icon (GET /api/bots/:id/icon), or null for the built-in `icon`. */
   iconUrl?: string | null;
+  /** Its Jira trigger here, when it has one. */
+  jiraWatch?: BotJiraWatch | null;
+}
+/** A bot's Jira trigger on this dashboard: whether it's on, and how its last check went. */
+export interface BotJiraWatch {
+  on: boolean;
+  /** The last search (ISO), and its error, if it failed. */
+  checkedAt: string | null;
+  error: string | null;
+  /** How many issues the search found last time. */
+  count: number | null;
+  /** The last run it started, and when. */
+  lastRunId: string | null;
+  firedAt: string | null;
 }
 /**
  * GET /api/bots; POST /api/bots and /api/bots/:id/delete return it too (with `bot` after a save).

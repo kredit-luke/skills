@@ -40,6 +40,7 @@ import { runStatus, toReview } from './run-status';
           @if (r.watch && !r.watch.endedAt) { <span class="tag routine" [title]="watchTitle()">{{ r.watch.kind === 'every' ? 'looping' : r.watch.approval === 'pending' ? 'approve check' : 'watching' }}</span> }
           @if (r.warning) { <span class="tag amber" [title]="r.warning">bg stopped</span> }
           @if (r.trigger && r.trigger.startsWith('routine:')) { <span class="tag routine">routine</span> }
+          @if (r.trigger && r.trigger.startsWith('jira:')) { <span class="tag routine" title="Started by its Jira trigger">jira</span> }
           @if (r.agent && r.agent !== 'claude') { <span class="tag agent" [title]="'Run by ' + agentName()">{{ agentName() }}</span> }
           @if (r.planMode) { <span class="tag" title="Read-only">plan</span> }
           @if (r.status === 'handedOff' && r.handedOffTo === 'hosted') { <span class="tag routine" title="Moved to the hosted dashboard">hosted</span> }
