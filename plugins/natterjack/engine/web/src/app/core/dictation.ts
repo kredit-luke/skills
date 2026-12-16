@@ -135,3 +135,43 @@ export function newRecognizer(): Recognizer | null {
   const Ctor = w['SpeechRecognition'] || w['webkitSpeechRecognition'];
   return Ctor ? new Ctor() : null;
 }
+
+/** Local dictation stops by itself once you've spoken and then paused this long. */
+export const WHISPER_PAUSE_MS = 2000;
+/** …or when nothing has been said for this long after starting. */
+export const WHISPER_NO_SPEECH_MS = 8000;
+
+/**
+ * Tells when someone has finished speaking, from the microphone's loudness (RMS, 0..1) sampled
+ * every ~100 ms. The first samples set the room's noise floor; speech is well above it. Once
+ * there's been speech, a pause of `pauseMs` means done; with no speech at all, `noSpeechMs`.
+ */
+export class PauseDetector {
+  /** Speech has been heard since the start. */
+  heard = false;
+  private floor = Infinity;
+  private start = -1;
+  private lastLoud = -1;
+  private samples = 0;
+
+  constructor(private readonly pauseMs = WHISPER_PAUSE_MS, private readonly noSpeechMs = WHISPER_NO_SPEECH_MS) {}
+
+  /** One loudness sample at time `t` (ms). 'done' after a pause that follows speech; 'nothing' when no speech came. */
+  feed(rms: number, t: number): 'done' | 'nothing' | null {
+    if (this.start < 0) this.start = t;
+    this.samples++;
+    // The quietest of the first few samples is the room (a mic that starts mid-word still finds it later).
+    if (this.samples <= 5 || rms < this.floor) this.floor = Math.min(this.floor, rms);
+    const loud = rms > Math.max(0.01, this.floor * 3);
+    if (loud && this.samples > 2) { this.heard = true; this.lastLoud = t; }
+    if (this.heard) return t - this.lastLoud >= this.pauseMs ? 'done' : null;
+    return t - this.start >= this.noSpeechMs ? 'nothing' : null;
+  }
+}
+
+/** The loudness (RMS) of one block of samples. */
+export function rms(samples: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return samples.length ? Math.sqrt(sum / samples.length) : 0;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canRecord, dictationError, dictationSupport, downmix, encodeWav, recordError, withDictation } from './dictation';
+import { PauseDetector, canRecord, dictationError, rms, dictationSupport, downmix, encodeWav, recordError, withDictation } from './dictation';
 
 describe('dictationSupport', () => {
   const api = { webkitSpeechRecognition: function () {} };
@@ -77,5 +77,38 @@ describe('local dictation helpers', () => {
     expect(recordError({ name: 'NotAllowedError' })).toMatch(/blocked/);
     expect(recordError({ name: 'NotFoundError' })).toBe('No microphone found.');
     expect(recordError(new Error('boom'))).toBe("Couldn't record: boom");
+  });
+});
+
+describe('PauseDetector', () => {
+  /** Feeds levels 100 ms apart; returns the first verdict and when. */
+  const run = (levels: number[], d = new PauseDetector(2000, 8000)) => {
+    for (let i = 0; i < levels.length; i++) { const v = d.feed(levels[i], i * 100); if (v) return { v, at: i * 100, heard: d.heard }; }
+    return { v: null, at: -1, heard: d.heard };
+  };
+  const quiet = (n: number) => Array(n).fill(0.002);
+  const talk = (n: number) => Array(n).fill(0.08);
+
+  it('is done after speech and then a 2 s pause, not before', () => {
+    expect(run([...quiet(5), ...talk(10), ...quiet(19)]).v).toBeNull();
+    expect(run([...quiet(5), ...talk(10), ...quiet(21)])).toEqual({ v: 'done', at: 3400, heard: true });
+  });
+
+  it('a short breath between words keeps it listening', () => {
+    expect(run([...quiet(5), ...talk(5), ...quiet(10), ...talk(5), ...quiet(5)]).v).toBeNull();
+  });
+
+  it('nothing said: stops after 8 s and says so', () => {
+    expect(run(quiet(81))).toEqual({ v: 'nothing', at: 8000, heard: false });
+  });
+
+  it('a noisy room raises the bar: steady background noise is not speech', () => {
+    expect(run(Array(81).fill(0.03)).v).toBe('nothing');
+    expect(run([...Array(5).fill(0.03), ...Array(10).fill(0.2), ...Array(21).fill(0.03)]).v).toBe('done');
+  });
+
+  it('rms is the root mean square', () => {
+    expect(rms(new Float32Array([0.5, -0.5, 0.5, -0.5]))).toBeCloseTo(0.5);
+    expect(rms(new Float32Array([]))).toBe(0);
   });
 });
