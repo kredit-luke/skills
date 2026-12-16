@@ -25,12 +25,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, type ChildProcess } from "node:child_process";
 import type { ServerResponse } from "node:http";
-import type { Attachment, Effort, PermissionMode, QueuedMessage, Question, RoutineProposal, RunEvent, RunMeta, RunWatch, WatchedPr } from "../../shared/api.ts";
+import type { Attachment, BotProposal, Effort, PermissionMode, QueuedMessage, Question, RoutineProposal, RunEvent, RunMeta, RunWatch, WatchedPr } from "../../shared/api.ts";
 import { BETWEEN_TURNS } from "../../shared/send-to-hosted.ts";
 import { lastActivity } from "../../shared/remote.ts";
 import { implementTicket } from "../../shared/run-ticket.ts";
 import { codeRanges, findBlock, stripBlock } from "../../shared/blocks.ts";
 import { formatMinutes, parseDuration } from "../../shared/loops.ts";
+import { checkBot } from "./bots.ts";
 import { checkRoutine } from "./routines.ts";
 import { AUTONOMOUS_RULE, agentHeadlessRules, agentOf, keepRunningRule, loopRules, outputsRule, type ParseState, type TurnInput } from "./agents/index.ts";
 import { LOCAL_MODEL_RULE, isRoutedId } from "./models/routes.ts";
@@ -891,6 +892,16 @@ export class RunManager {
     return meta;
   }
 
+  /** The bot Claude proposed in this run was created as `botId`. */
+  markBotCreated(id: string, botId: string): RunMeta {
+    const live = this.live.get(id);
+    const meta = live ? live.meta : this.get(id);
+    if (!meta || !meta.botProposal) throw httpError(404, "This run hasn't proposed a bot.");
+    meta.botProposal.botId = botId;
+    this._save(meta);
+    return meta;
+  }
+
   /** The routine Claude proposed in this run was created as `routineId`. */
   markRoutineCreated(id: string, routineId: string, opts: { auto?: boolean } = {}): RunMeta {
     const live = this.live.get(id);
@@ -1140,7 +1151,8 @@ export class RunManager {
       }
       if (ev.type === "result" && typeof ev.result === "string") {
         if (ev.result.trim()) rawFinalText = ev.result;
-        ev.result = stripBlock(stripBlock(ev.result, "QUESTION"), "WATCH").trim();
+        // A <<BOT>> block is the whole proposal (shown as a card): not the run's one-line summary.
+        ev.result = stripBlock(stripBlock(stripBlock(ev.result, "BOT"), "QUESTION"), "WATCH").trim();
       }
 
       watchBackground(watch, ev);
@@ -1172,8 +1184,10 @@ export class RunManager {
       this.live.delete(meta.id);
       // Re-read: a hand-off or plan-mode change may have been saved meanwhile.
       const current = this.get(meta.id);
-      if (current) { meta.handedOffAt = current.handedOffAt; meta.verdict = current.verdict; meta.watch = current.watch; meta.routineProposal = current.routineProposal; }
+      if (current) { meta.handedOffAt = current.handedOffAt; meta.verdict = current.verdict; meta.watch = current.watch; meta.routineProposal = current.routineProposal; meta.botProposal = current.botProposal; }
 
+      // A proposed bot's instructions may quote the other blocks' markers: they aren't this turn's own.
+      const controlText = stripBlock(rawFinalText, "BOT");
       meta.endedAt = new Date().toISOString();
       meta.durationMs = (meta.durationMs || 0) + (Date.parse(meta.endedAt) - Date.parse(meta.turnStartedAt!));
       if (live.stopping === "handoff") {
@@ -1184,7 +1198,7 @@ export class RunManager {
         meta.status = "failed";
         meta.error = `Could not start ${agent.label}: ${spawnErr.message}`;
       } else {
-        const question = rawFinalText.includes("<<QUESTION>>") ? parseQuestion(rawFinalText) : null;
+        const question = controlText.includes("<<QUESTION>>") ? parseQuestion(controlText) : null;
         if (question) {
           meta.status = "waiting";
           meta.question = question;
@@ -1199,7 +1213,7 @@ export class RunManager {
         }
       }
       if (meta.status === "handedOff") endWatch(meta, "Continued in a terminal.");
-      else { applyWatchBlock(meta, rawFinalText); applyRoutineBlock(meta, rawFinalText); }
+      else { applyWatchBlock(meta, controlText); applyRoutineBlock(meta, controlText); applyBotBlock(meta, rawFinalText); }
       this._save(meta);
       this.onFinish(meta);
       // An adopted run: read past this turn's own lines now (once, not on every poll), taking in
@@ -1321,6 +1335,7 @@ export function normaliseMeta(m: any): RunMeta {
   if (m.watch === undefined) m.watch = null;
   if (m.watch && !m.watch.kind) m.watch.kind = "github-pr";
   if (m.routineProposal === undefined) m.routineProposal = null;
+  if (m.botProposal === undefined) m.botProposal = null;
   if (!Array.isArray(m.queued)) m.queued = [];
   if (m.queueBlocked === undefined) m.queueBlocked = null;
   return m;
@@ -1555,6 +1570,30 @@ export function applyRoutineBlock(meta: RunMeta, text: string, now = new Date())
     }
   }
   meta.routineProposal = proposal;
+}
+
+/**
+ * Apply the turn's <<BOT>> block, if any (a Build with Claude run): the bot waits on the run page
+ * until you click Create bot. A new block replaces the last one, created or not.
+ */
+export function applyBotBlock(meta: RunMeta, text: string, now = new Date()) {
+  const m = findBlock(text || "", "BOT");
+  if (!m) return;
+  const json = blockJson(m.body, "bot");
+  const proposal: BotProposal = { bot: { name: "", color: "", instructions: "" }, proposedAt: now.toISOString(), error: null, botId: null };
+  if ("error" in json) proposal.error = json.error;
+  else {
+    const d = json.data;
+    try {
+      // Checked as it will be saved; its id comes from the name when it's created.
+      const { id: _id, ...bot } = checkBot({ ...d, id: "proposal" });
+      proposal.bot = bot;
+    } catch (e) {
+      proposal.bot = { name: String(d.name || "").slice(0, 40), color: "", instructions: String(d.instructions || "").slice(0, 8000) };
+      proposal.error = (e as Error).message;
+    }
+  }
+  meta.botProposal = proposal;
 }
 
 /** When a run last did something (shared/remote.ts, where the mirror and the web read it too). */

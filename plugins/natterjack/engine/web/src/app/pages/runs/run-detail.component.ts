@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
-import type { Continuation, DeniedConnection, IssueDetail, RoutinesResponse, RunDetail, RunEvent, RunMeta, RunOutput, SendToHostedResponse, TerminalResponse } from '../../../../../shared/api';
+import type { BotsResponse, Continuation, DeniedConnection, IssueDetail, RoutinesResponse, RunDetail, RunEvent, RunMeta, RunOutput, SendToHostedResponse, TerminalResponse } from '../../../../../shared/api';
 import { daysLabel, formatMinutes, parseDuration } from '../../../../../shared/loops';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../../core/api.service';
@@ -22,6 +22,8 @@ import { runWorkspace } from '../../../../../shared/run-workspace';
 import { BETWEEN_TURNS } from '../../../../../shared/send-to-hosted';
 import { runStatus, toReview } from '../../shared/run-status';
 import { RunComposerComponent } from './run-composer.component';
+import { BotAvatarComponent } from '../../shared/bot-avatar.component';
+import { botReadOnly, llmSummary } from '../bots/bots.util';
 import { RunChangesComponent } from './run-changes.component';
 import { RunOutputsComponent } from './run-outputs.component';
 import { RunMapComponent } from './run-map.component';
@@ -57,7 +59,7 @@ const eventCache = new RunEventCache();
 @Component({
   selector: 'dash-run-detail',
   imports: [NgTemplateOutlet, RunComposerComponent, RunChangesComponent, RunMapComponent, RunOutputsComponent, DiffViewComponent, AttachmentListComponent,
-    IssueSummaryComponent, WorkspaceAppsComponent, LongTextComponent, MdPipe, TrustedHtmlPipe, RouterLink, MdFileViewerComponent],
+    IssueSummaryComponent, WorkspaceAppsComponent, LongTextComponent, MdPipe, TrustedHtmlPipe, RouterLink, MdFileViewerComponent, BotAvatarComponent],
   host: { '(click)': 'openMdPath($event)', '(keydown.enter)': 'openMdPath($event)' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './run-detail.component.scss',
@@ -761,6 +763,26 @@ export class RunDetailComponent implements OnDestroy {
     return `Every ${m ? formatMinutes(m) : p.every}${p.between ? `, ${p.between}` : ''}${p.days && daysLabel(p.days) !== 'Daily' ? `, ${daysLabel(p.days).toLowerCase()}` : ''}`;
   });
   readonly creatingRoutine = signal(false);
+  readonly creatingBot = signal(false);
+  /** The proposed bot's LLM in words: "Claude Code · sonnet · low · read-only". */
+  readonly botLlm = computed(() => {
+    const b = this.run()?.botProposal?.bot;
+    return b ? llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : '') : '';
+  });
+
+  /** Create the bot Claude proposed (its <<BOT>> block): one of yours, on the Bots page. */
+  async createProposedBot(): Promise<void> {
+    const r = this.run();
+    if (!r) return;
+    this.creatingBot.set(true);
+    try {
+      const res = await this.api.post<BotsResponse & { run: RunMeta; bot: { id: string; name: string } }>('/api/bots/from-run', { runId: r.id });
+      this.setRun(res.run);
+      this.data.applyBots(res);
+      this.toast.show(`Created ${res.bot.name}: message it from Ask or its channel`);
+    } catch (e) { this.toast.error((e as Error).message); }
+    finally { this.creatingBot.set(false); }
+  }
 
   async stopWatch(): Promise<void> {
     const r = this.run();

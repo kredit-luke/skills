@@ -3,7 +3,7 @@
 // both compile this file, so it has no imports. A marker inside code is just text (Claude
 // explaining how runs work).
 
-export type BlockTag = 'QUESTION' | 'WATCH' | 'ROUTINE';
+export type BlockTag = 'QUESTION' | 'WATCH' | 'ROUTINE' | 'BOT';
 
 /**
  * Where a markdown text has code: fenced blocks (``` or ~~~, closed by a fence of the same

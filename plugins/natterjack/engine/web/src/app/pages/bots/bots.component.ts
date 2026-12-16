@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import type { AgentId, BotsResponse, BotView } from '../../../../../shared/api';
+import type { AgentId, BotsResponse, BotView, RunMeta } from '../../../../../shared/api';
 import { agentLabel } from '../../core/agents';
 import { ApiService } from '../../core/api.service';
 import { DataService } from '../../core/data.service';
@@ -34,7 +34,12 @@ interface PendingIcon { blob: Blob; url: string }
     <div class="panel">
       <div class="panel-h">
         <h2>{{ draft() ? (draft()!.id ? 'Edit ' + draft()!.name : 'New bot') : 'Bots' }}</h2>
-        @if (!draft()) { <button class="btn sm primary" (click)="openNew()">New bot</button> }
+        @if (!draft()) {
+          <span class="head-acts">
+            <a class="btn sm" routerLink="/ask" [queryParams]="{ builder: 1 }" title="Say what it should do; Claude asks what it needs and proposes the bot">Build with Claude</a>
+            <button class="btn sm primary" (click)="openNew()">New bot</button>
+          </span>
+        }
       </div>
 
       @if (draft(); as d) {
@@ -128,13 +133,16 @@ interface PendingIcon { blob: Blob; url: string }
               <a class="btn sm" routerLink="/loops" [queryParams]="{ bot: b.id }" title="Its schedules (routines run by this bot)">Schedules</a>
               <a class="btn sm" routerLink="/runs" [queryParams]="{ bot: b.id, status: '' }" title="Everything it has done: your messages and its scheduled runs">History</a>
               @if (b.source === 'personal') { <button class="btn sm ghost" (click)="edit(b)">Edit</button> }
+              @if (b.source === 'personal' && !b.problem) {
+                <button class="btn sm ghost" (click)="share(b)" [disabled]="busy() === b.id" title="Open a pull request that adds it to the team's bots (.claude/dashboard/bots)">Share to team</button>
+              }
               @if (b.memoryBytes) { <button class="btn sm ghost" (click)="clearMemory(b)" [disabled]="busy() === b.id">Clear memory</button> }
               @if (b.source === 'personal') { <button class="btn sm ghost danger" (click)="remove(b)" [disabled]="busy() === b.id">Delete</button> }
             </div>
           </div>
         } @empty {
           @if (data.bots() !== null) {
-            <div class="empty">No bots yet. A bot is a named agent you can message, schedule and come back to: create one with <b>New bot</b>.</div>
+            <div class="empty">No bots yet. A bot is a named agent you can message, schedule and come back to: create one with <b>New bot</b>, or let Claude work it out with you with <b>Build with Claude</b>.</div>
           } @else { <div class="empty">Loading…</div> }
         }
       </div>
@@ -319,6 +327,22 @@ export class BotsComponent implements OnInit, OnDestroy {
       this.data.applyBots(await this.api.post<BotsResponse>(`/api/bots/${b.id}/${action}`));
       if (action === 'delete') this.data.loadRoutines();
       this.toast.show(done);
+    } catch (e) {
+      this.toast.error((e as Error).message);
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  /** Share to team: a run opens the pull request (it lands on the run page, where its link shows). */
+  async share(b: BotView): Promise<void> {
+    if (!confirm(`Open a pull request that adds ${b.name} to the team's bots? Its memory stays yours. Once it merges, everyone has it.`)) return;
+    this.busy.set(b.id);
+    try {
+      const res = await this.api.post<{ run: RunMeta }>(`/api/bots/${b.id}/share`);
+      this.data.upsertRun(res.run);
+      this.toast.show('Started: the run opens the pull request');
+      void this.router.navigate(['/runs', res.run.id]);
     } catch (e) {
       this.toast.error((e as Error).message);
     } finally {

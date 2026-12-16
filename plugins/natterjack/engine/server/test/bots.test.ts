@@ -7,9 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { RunMeta } from "../../shared/api.ts";
-import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botId, botPrompt, checkBot, iconKind, iconPrompt, sanitizeSvg, svgFromAnswer } from "../src/bots.ts";
+import { BUILT_IN_BOT_ICONS, Bots, ICON_MAX_BYTES, autoCreatesRoutine, botId, botPrompt, builderPrompt, checkBot, iconKind, iconPrompt, sanitizeSvg, sharePrompt, svgFromAnswer } from "../src/bots.ts";
 import { Routines, checkRoutine } from "../src/routines.ts";
-import { RunManager, applyRoutineBlock, drainable } from "../src/runs.ts";
+import { RunManager, applyBotBlock, applyRoutineBlock, drainable } from "../src/runs.ts";
 import { agentOf } from "../src/agents/index.ts";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dash-bots-"));
@@ -225,7 +225,7 @@ test("autoCreatesRoutine: only a bot's routine, proposed in a turn a person star
 
 // The command line is recorded where it's built (a Windows .cmd shim can't pass multi-line rules through cmd.exe).
 const FAKE = `
-console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", total_cost_usd: 0, num_turns: 1 }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: process.env.FAKE_RESULT || "done", total_cost_usd: 0, num_turns: 1 }));
 `;
 
 before(() => {
@@ -280,4 +280,66 @@ test("a bot run: its prompt and memory folder reach the CLI every turn, and turn
     assert.match(a[a.indexOf("--append-system-prompt") + 1], /<bot-instructions>\nCheck Jira for me\./);
     assert.ok(a.some((x, i) => a[i - 1] === "--add-dir" && x === memDir), "the memory folder is writable every turn");
   }
+});
+
+// ------------------------------------------------------------ Build with Claude and Share to team
+
+test("applyBotBlock: a valid block becomes a proposal checked as it will be saved; nothing else is written", () => {
+  const meta = { id: "r1" } as RunMeta;
+  applyBotBlock(meta, 'Here it is.\n<<BOT>>\n```json\n{"name":"Jira watch","color":"#0EA5E9","icon":"issues","planMode":true,"instructions":"Check Jira.","junk":1}\n```\n<</BOT>>', new Date("2026-12-16T10:00:00Z"));
+  assert.equal(meta.botProposal!.error, null);
+  assert.equal(meta.botProposal!.botId, null);
+  assert.equal(meta.botProposal!.proposedAt, "2026-12-16T10:00:00.000Z");
+  assert.deepEqual(meta.botProposal!.bot, { name: "Jira watch", color: "#0ea5e9", icon: "issues", planMode: true, instructions: "Check Jira." });
+});
+
+test("applyBotBlock: a bad block says why, and no block leaves the last proposal alone", () => {
+  const meta = { id: "r2" } as RunMeta;
+  applyBotBlock(meta, '<<BOT>>{"name":"No job"}<</BOT>>');
+  assert.match(meta.botProposal!.error!, /instructions are empty/);
+  assert.equal(meta.botProposal!.bot.name, "No job");
+  applyBotBlock(meta, "<<BOT>>not json<</BOT>>");
+  assert.match(meta.botProposal!.error!, /isn't valid JSON/);
+  const before = meta.botProposal;
+  applyBotBlock(meta, "Just talking, no block.");
+  assert.equal(meta.botProposal, before);
+  // A block shown as an example inside code isn't one.
+  const quiet = { id: "r3" } as RunMeta;
+  applyBotBlock(quiet, 'Like this:\n```\n<<BOT>>{"name":"x","instructions":"y"}<</BOT>>\n```');
+  assert.equal(quiet.botProposal, undefined);
+});
+
+test("a builder turn: markers quoted in the proposed bot's instructions aren't this turn's question, watch or routine", async () => {
+  const ledger = fs.mkdtempSync(path.join(TMP, "ledger-"));
+  const runs = new RunManager(ledger);
+  const instructions = "End by asking with <<QUESTION>>{\"questions\":[]}<</QUESTION>>, schedule with <<ROUTINE>>{\"label\":\"x\",\"prompt\":\"y\",\"every\":\"1h\"}<</ROUTINE>> and watch with <<WATCH>>{\"every\":\"30m\",\"prompt\":\"z\"}<</WATCH>>.";
+  process.env.FAKE_RESULT = "Here it is.\n<<BOT>>" + JSON.stringify({ name: "Asker", instructions }) + "<</BOT>>";
+  after(() => { delete process.env.FAKE_RESULT; });
+  let m = runs.start({ prompt: "Make me a bot.", cwd: ledger });
+  m = await settled(runs, m.id);
+  delete process.env.FAKE_RESULT;
+  assert.equal(m.status, "succeeded", "not waiting on the bot's own question");
+  assert.equal(m.question ?? null, null);
+  assert.equal(m.routineProposal ?? null, null);
+  assert.equal(m.watch ?? null, null);
+  assert.equal(m.botProposal!.error, null);
+  assert.equal(m.botProposal!.bot.instructions, instructions);
+});
+
+test("builderPrompt names the block, every built-in icon, and the workspaces only when there's a choice", () => {
+  const one = builderPrompt({ workspaces: ["main"] });
+  assert.match(one, /<<BOT>>/);
+  for (const icon of BUILT_IN_BOT_ICONS) assert.ok(one.includes(icon), icon);
+  assert.doesNotMatch(one, /workspace: one of/);
+  assert.match(builderPrompt({ workspaces: ["main", "KREDIT-1"] }), /workspace: one of main, KREDIT-1/);
+  // Every built-in icon passes the check a proposal goes through.
+  for (const icon of BUILT_IN_BOT_ICONS) checkBot({ ...good, icon });
+});
+
+test("sharePrompt: copy the bot's files into the team folder by PR, never its memory, never merge", () => {
+  const text = sharePrompt(checkBot(good), { fromDir: "C:\\ws\\.claude\\ledger\\bots\\jira-watch", teamDir: ".claude/dashboard/bots" });
+  assert.match(text, /C:\/ws\/\.claude\/ledger\/bots\/jira-watch\//);
+  assert.match(text, /\.claude\/dashboard\/bots\/jira-watch\//);
+  assert.match(text, /Never copy memory\.md/);
+  assert.match(text, /Don't merge it/);
 });

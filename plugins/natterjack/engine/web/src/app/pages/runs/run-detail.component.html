@@ -145,6 +145,26 @@
             </div>
           }
         }
+        @if (r.botProposal; as bp) {
+          @if (bp.botId) {
+            <div class="hint">Bot created from Claude's proposal. <a routerLink="/bots" [queryParams]="{ edit: bp.botId }">Open it</a> · <a routerLink="/ask" [queryParams]="{ bot: bp.botId }">Message it</a></div>
+          } @else if (bp.error) {
+            <div class="warn-note"><b>Claude proposed a bot, but it can't be used:</b> {{ bp.error }} Reply to have it try again, or create one on the <a routerLink="/bots">Bots</a> page.</div>
+          } @else if (!r.remote) {
+            <div class="info-note watch-note needs-you bot-proposal">
+              <dash-bot-avatar [bot]="bp.bot" [size]="40" />
+              <span class="bp-main">
+                <span><b>Claude proposes a bot: {{ bp.bot.name }}</b>@if (bp.bot.description) { · {{ bp.bot.description }} }</span>
+                <span class="bp-llm">{{ botLlm() }}</span>
+                <details class="bp-instr"><summary>Its instructions</summary><span class="proposal-prompt">{{ bp.bot.instructions }}</span></details>
+                Nothing is saved until you create it; you can change anything on the Bots page after.
+              </span>
+              <span class="watch-acts">
+                <button class="btn sm primary" [disabled]="creatingBot()" (click)="createProposedBot()">Create bot</button>
+              </span>
+            </div>
+          }
+        }
         @if (r.status === 'failed' && r.error) { <div class="err-note">{{ r.error }}</div> }
         <div class="actions">
           @if (r.status === 'running' || r.status === 'waiting') {
