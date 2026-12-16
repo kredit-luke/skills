@@ -715,6 +715,51 @@ export class RunManager {
     return meta;
   }
 
+  /**
+   * Why a run can't be deleted now, or null when it can: one mid-turn (its process is still
+   * writing), or one being sent to the hosted dashboard.
+   */
+  deleteBlocker(meta: RunMeta): string | null {
+    if (this.live.has(meta.id) || meta.status === "running") return "It's running: stop it first.";
+    if (meta.handoffPendingAt) return "It's being sent to the hosted dashboard.";
+    return null;
+  }
+
+  /**
+   * Delete runs for good: their meta, events, change baselines and files (attachments, outputs).
+   * The agent's own session file (~/.claude/projects) stays: it isn't the dashboard's. Anyone
+   * watching a deleted run gets a "deleted" event and is let go.
+   */
+  delete(ids: readonly string[]): { deleted: RunMeta[]; skipped: { id: string; reason: string }[] } {
+    const deleted: RunMeta[] = [];
+    const skipped: { id: string; reason: string }[] = [];
+    for (const id of new Set(ids)) {
+      const meta = this.get(id);
+      if (!meta) { skipped.push({ id, reason: "No such run." }); continue; }
+      const blocker = this.deleteBlocker(meta);
+      if (blocker) { skipped.push({ id, reason: blocker }); continue; }
+      for (const f of [this._metaPath(id), this._eventsPath(id), path.join(this.runsDir, `${id}.baselines.json`)]) fs.rmSync(f, { force: true });
+      if (this.attachments) fs.rmSync(this.attachments.runDir(id), { recursive: true, force: true });
+      this._counts.delete(id);
+      this._cont.delete(id);
+      this._broadcast(id, "deleted", { id });
+      for (const res of this.subscribers.get(id) || []) { this._held.delete(res); try { res.end(); } catch {} }
+      this.subscribers.delete(id);
+      deleted.push(meta);
+    }
+    if (deleted.length) this._listCache = null;
+    return { deleted, skipped };
+  }
+
+  /**
+   * The runs a "delete older than N days" would take: no activity for `days` days, not flagged
+   * (you marked it as needing you), not watching anything, and deletable now.
+   */
+  olderThan(days: number, now = Date.now()): RunMeta[] {
+    const cutoff = new Date(now - days * 86_400_000).toISOString();
+    return this.list().filter((r) => lastActivity(r) < cutoff && !r.flagged && !(r.watch && !r.watch.endedAt) && !this.deleteBlocker(r));
+  }
+
   /** Note that a run's attached files were deleted by the cleanup. */
   markAttachmentsRemoved(id: string): void {
     if (this.live.has(id)) return;

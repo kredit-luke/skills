@@ -50,6 +50,7 @@ const PATHS: Record<string, string> = {
   chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   heart: '<path d="M12 20s-7-4.5-9-9a4.5 4.5 0 018-3.5 4.5 4.5 0 018 3.5c-2 4.5-9 9-9 9z"/>',
+  more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
 };
 
 /** The built-in icons a bot can have (the Bots page's picker). */

@@ -421,7 +421,13 @@ export interface StagedAttachment { id: string; name: string; size: number; kind
 export interface RunOutput { name: string; size: number; modifiedAt: string }
 
 export interface PresetStats { runs: number; succeeded: number; rated: number; good: number; costUsd: number; durationMs: number; lastRunAt: string | null }
-
+/**
+ * POST /api/runs/delete { ids } and POST /api/runs/delete-older { days, dryRun? }: runs deleted for
+ * good. `count`: how many were (or, on a dry run, would be) deleted; `skipped`: the ones that
+ * couldn't be, and why (running, being sent to hosted, unknown). Older-than leaves out runs that
+ * are flagged or watching something.
+ */
+export interface DeleteRunsResponse { count: number; deleted: number; skipped: { id: string; reason: string }[] }
 /** GET /api/runs?limit=N (and the live `runs` topic, with N = 200 and no `remoteLinks`) */
 export interface RunsResponse {
   runs: RunMeta[];

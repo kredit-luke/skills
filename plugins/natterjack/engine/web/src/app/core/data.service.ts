@@ -1,6 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import type {
-  AgentInfo, BotsResponse, BotView, ConnectionsResponse, DeckResponse, DocSite, DocsResponse, FactoryBoard, KnowledgeArea, Inbox, Job, JobsResponse, MachineReport, ModelsView, OnboardingResponse, Overview, PresetStats,
+  AgentInfo, BotsResponse, BotView, ConnectionsResponse, DeckResponse, DeleteRunsResponse, DocSite, DocsResponse, FactoryBoard, KnowledgeArea, Inbox, Job, JobsResponse, MachineReport, ModelsView, OnboardingResponse, Overview, PresetStats,
   RemoteLinkLive, RoutinesResponse, RoutineView, RunMeta, RunsResponse, Stack, StatusResponse,
 } from '../../../../shared/api';
 import { linkLive, mergeRuns, stampLinks, upsertRunSplit } from '../runs/remote';
@@ -234,6 +234,25 @@ export class DataService {
   private applyLinks(links: RemoteLinkLive[]): void {
     this.remoteLinks.set(stampLinks(links, Date.now()));
     this.syncClock();
+  }
+
+  /**
+   * Delete runs for good (POST /api/runs/delete): they leave the list now, not at the next refresh.
+   * `olderThanDays` deletes by age instead (the server picks them); `dryRun` only counts.
+   */
+  async deleteRuns(req: { ids: string[] } | { olderThanDays: number; dryRun?: boolean }): Promise<DeleteRunsResponse> {
+    let res: DeleteRunsResponse;
+    try {
+      res = 'ids' in req
+        ? await this.api.post<DeleteRunsResponse>('/api/runs/delete', { ids: req.ids })
+        : await this.api.post<DeleteRunsResponse>('/api/runs/delete-older', { days: req.olderThanDays, dryRun: !!req.dryRun });
+    } catch (e) {
+      // A server from before delete existed (the page updated, the server not restarted yet) has no such route.
+      if ((e as { status?: number }).status === 404) throw new Error('The dashboard server needs a restart to delete runs: use "restart" at the bottom of the sidebar.');
+      throw e;
+    }
+    if (res.deleted) await this.loadRuns();
+    return res;
   }
 
   /** Put a fresher copy of one run into its list (from a stream `meta` or a POST response). */

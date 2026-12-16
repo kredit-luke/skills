@@ -12,7 +12,8 @@ import { ToastService } from '../../core/toast.service';
 import { TrustedHtmlPipe } from '../../core/trusted-html.pipe';
 import { MdFileViewerComponent, type MdFileSource } from '../../shared/md-file-viewer.component';
 import { copyText, dur, lsGet, lsSet, relTime, tokens, usd } from '../../core/util';
-import { buildThread, countSteps, isOpenModel, openModelSummary, stripAgents, stripSummary, type AgentCard, type ThreadItem } from '../../runs/thread';
+import { buildThread, countSteps, isOpenModel, openModelSummary, stepKinds, stepLabel, stripAgents, stripSummary, type AgentCard, type ThreadItem, type ToolItem } from '../../runs/thread';
+import { StepGroupsPipe } from './step-groups.pipe';
 import { RunEventCache, type RunEvents } from '../../runs/event-cache';
 import { BacklogTracker } from '../../runs/backlog';
 import { deniedLabel } from '../../runs/denied';
@@ -27,15 +28,16 @@ import { botReadOnly, llmSummary } from '../bots/bots.util';
 import { RunChangesComponent } from './run-changes.component';
 import { RunOutputsComponent } from './run-outputs.component';
 import { RunMapComponent } from './run-map.component';
+import { RunWatchComponent } from './run-watch.component';
 import { changeMaps } from '../../runs/change-map';
 import { DiffViewComponent } from '../workspaces/diff-view.component';
-import { editDiff, editStat } from '../../runs/edit-diff';
+import { editDiff, editStat, editStatSum } from '../../runs/edit-diff';
 import { AttachmentListComponent } from '../../shared/attachment-list.component';
 import { IssueSummaryComponent } from '../../shared/issue-summary.component';
 import { WorkspaceAppsComponent } from '../../shared/workspace-apps.component';
 import { LongTextComponent } from '../../shared/long-text.component';
 
-type Tab = 'issue' | 'transcript' | 'changes' | 'map' | 'apps' | 'files';
+type Tab = 'issue' | 'transcript' | 'changes' | 'map' | 'apps' | 'files' | 'watch';
 /** A tracker lookup: the issue, or why it couldn't be loaded. */
 type IssueLookup = { detail: IssueDetail } | { error: string };
 
@@ -58,8 +60,8 @@ const eventCache = new RunEventCache();
  */
 @Component({
   selector: 'dash-run-detail',
-  imports: [NgTemplateOutlet, RunComposerComponent, RunChangesComponent, RunMapComponent, RunOutputsComponent, DiffViewComponent, AttachmentListComponent,
-    IssueSummaryComponent, WorkspaceAppsComponent, LongTextComponent, MdPipe, TrustedHtmlPipe, RouterLink, MdFileViewerComponent, BotAvatarComponent],
+  imports: [NgTemplateOutlet, RunComposerComponent, RunChangesComponent, RunMapComponent, RunWatchComponent, RunOutputsComponent, DiffViewComponent, AttachmentListComponent,
+    IssueSummaryComponent, WorkspaceAppsComponent, LongTextComponent, MdPipe, TrustedHtmlPipe, StepGroupsPipe, RouterLink, MdFileViewerComponent, BotAvatarComponent],
   host: { '(click)': 'openMdPath($event)', '(keydown.enter)': 'openMdPath($event)' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './run-detail.component.scss',
@@ -218,8 +220,7 @@ export class RunDetailComponent implements OnDestroy {
     if (t === 'issue' && !this.issue()) return 'transcript';
     if (t === 'apps' && (!this.workWs() || this.api.hosted())) return 'transcript';
     if (t === 'changes' && this.mirrored()) return 'transcript';
-    if (t === 'files' && (this.mirrored() || !this.outputs().length)) return 'transcript';
-    if (t === 'map' && (this.mirrored() || !this.maps().length)) return 'transcript';
+    if ((t === 'files' || t === 'map') && this.mirrored()) return 'transcript';
     return t;
   });
   readonly ranAs = computed(() => {
@@ -544,6 +545,17 @@ export class RunDetailComponent implements OnDestroy {
   // ------------------------------------------------------------ view helpers
 
   isOpen(key: string): boolean { return this.expanded().has(key); }
+  /** A step group's header: the call it's on (or ended on), what failed, the tool mix. */
+  /** `live`: the group is the transcript's last item. One with anything after it isn't running, even with a step that never finished (a cancelled turn's). */
+  stepInfo(tools: ToolItem[], live = true): { running: boolean; pending: boolean; failed: number; kinds: string; edits: string; last: string } {
+    const pending = tools.some((t) => !t.done);
+    const last = [...tools].reverse().find((t) => !t.done) ?? tools[tools.length - 1];
+    let edits = this.stepEdits.get(tools);
+    if (edits === undefined) this.stepEdits.set(tools, (edits = editStatSum(tools)));
+    return { running: pending && live && this.active(), pending, failed: tools.filter((t) => t.isError).length, kinds: stepKinds(tools), edits, last: stepLabel(last) };
+  }
+  /** A group's summed "+N −N", once per group array (a new array each time the thread rebuilds): diffing every edit on each check would add up. */
+  private readonly stepEdits = new WeakMap<ToolItem[], string>();
   toggle(key: string): void {
     const s = new Set(this.expanded());
     if (s.has(key)) s.delete(key); else { s.add(key); this.stopFollowing(); }
@@ -745,14 +757,12 @@ export class RunDetailComponent implements OnDestroy {
     } catch (e) { this.toast.error((e as Error).message); }
   }
 
-  readonly watchedPrs = computed(() => (this.run()?.watch?.prs || []).map((p) => p.repo + '#' + p.number).join(', '));
-  /** The watch panel's heading: what this run watches (pages/loops/loops.util.ts). */
-  readonly watchTitle = computed(() => {
+  /** The Watching tab's badge: how many PRs (or "on") while a watch runs, "!" while it waits for approval, nothing once it ended. */
+  readonly watchBadge = computed(() => {
     const w = this.run()?.watch;
-    if (!w) return '';
-    if (w.kind === 'every') return `Looping every ${formatMinutes(w.everyMinutes)}`;
-    if (w.kind === 'check') return w.approval === 'pending' ? 'Claude wants to watch a command' : `Watching a command ${w.until === 'success' ? 'until it succeeds' : 'for changes'}`;
-    return `Watching ${this.watchedPrs()}`;
+    if (!w || w.endedAt) return null;
+    if (w.approval === 'pending') return { text: '!', live: false, alert: true };
+    return { text: w.prs.length ? String(w.prs.length) : 'on', live: true, alert: !!w.error };
   });
   /** The proposed routine's schedule in words. */
   readonly proposalSchedule = computed(() => {

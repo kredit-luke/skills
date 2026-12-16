@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { restartSelf } from "./self-restart.ts";
-import type { Boot, BotsResponse, FactoryIntake, FactoryNotice, ImportRunJob, LaunchRequest, ProfileInfo, PublishPlanResponse, Routine, RoutinesResponse, RunEvent, RunMeta, SessionFolder, SessionFoldersResponse, TerminalSession, TerminalSessionsResponse } from "../../shared/api.ts";
+import type { Boot, BotsResponse, DeleteRunsResponse, FactoryIntake, FactoryNotice, ImportRunJob, LaunchRequest, ProfileInfo, PublishPlanResponse, Routine, RoutinesResponse, RunEvent, RunMeta, SessionFolder, SessionFoldersResponse, TerminalSession, TerminalSessionsResponse } from "../../shared/api.ts";
 import { implementTicket, runTicket } from "../../shared/run-ticket.ts";
 import { runWorkspace } from "../../shared/run-workspace.ts";
 import { CLAUDE_SESSION_ENV } from "./claude.ts";
@@ -1413,6 +1413,18 @@ function setRunPlanMode(id: string, on: boolean): RunMeta {
   return runs.setPlanMode(id, on);
 }
 
+/**
+ * POST /api/runs/delete { ids } and /api/runs/delete-older { days, dryRun? }: runs gone for good.
+ * A deleted terminal session isn't taken over again by auto-adopt (for the life of this process).
+ */
+function deleteRuns(ids: string[]): DeleteRunsResponse {
+  if (ids.length > 5000) throw httpError(400, "Too many runs at once (5000 at most).");
+  const { deleted, skipped } = runs.delete(ids);
+  for (const r of deleted) if (r.adoptedFrom && r.sessionId) adoptRefused.add(r.sessionId);
+  if (deleted.length) { usage.invalidate(); live.refresh("runs"); live.refresh("overview"); live.refresh("routines"); }
+  return { count: deleted.length, deleted: deleted.length, skipped };
+}
+
 /** POST /api/runs/:id/cancel: stop the turn, or dismiss a waiting question. */
 function cancelRun(id: string): void {
   if (!runs.cancel(id)) throw httpError(409, "Nothing to cancel: the run isn't working or waiting.");
@@ -2650,6 +2662,16 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return sendJson(res, explore.save(save));
   }
   const body = await readJsonBody(req);
+
+  // Before the per-run routes: "/api/runs/delete" would otherwise read as a run called "delete".
+  if (p === "/api/runs/delete") return sendJson(res, deleteRuns(Array.isArray(body.ids) ? body.ids.map(String) : []) satisfies DeleteRunsResponse);
+  if (p === "/api/runs/delete-older") {
+    const days = Number(body.days);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) throw httpError(400, "Days is a whole number from 1 to 3650.");
+    const old = runs.olderThan(days);
+    if (body.dryRun) return sendJson(res, { count: old.length, deleted: 0, skipped: [] } satisfies DeleteRunsResponse);
+    return sendJson(res, deleteRuns(old.map((r) => r.id)) satisfies DeleteRunsResponse);
+  }
 
   // A run mirrored from the linked computer (hosted): a command held for it, under the computer's
   // limits rather than this pod's (so before launchBlocker and attachments.check).

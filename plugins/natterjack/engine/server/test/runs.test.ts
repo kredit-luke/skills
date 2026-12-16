@@ -334,3 +334,46 @@ test("subscribe() waits for a reader that has fallen behind", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("delete() removes a run's files and its attachments folder; a running or unknown run is skipped", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dash-runs-"));
+  try {
+    const filesRoot = path.join(dir, "attachments");
+    const runs = new RunManager(dir, { attachments: { runDir: (id: string) => path.join(filesRoot, id) } as any });
+    const write = (m: object) => fs.writeFileSync(path.join(dir, "runs", `${(m as any).id}.json`), JSON.stringify({ status: "succeeded", permissionMode: "auto", startedAt: "2026-01-01T00:00:00Z", ...m }));
+    write({ id: "done" });
+    fs.writeFileSync(path.join(dir, "runs", "done.events.jsonl"), "{}\n");
+    fs.writeFileSync(path.join(dir, "runs", "done.baselines.json"), "{}");
+    fs.mkdirSync(path.join(filesRoot, "done", "outputs"), { recursive: true });
+    write({ id: "busy" });
+    runs.live.set("busy", {} as any);
+    write({ id: "keep" });
+    const { deleted, skipped } = runs.delete(["done", "busy", "nope", "done"]);
+    assert.deepEqual(deleted.map((r) => r.id), ["done"]);
+    assert.deepEqual(skipped.map((s) => s.id), ["busy", "nope"]);
+    assert.deepEqual(fs.readdirSync(path.join(dir, "runs")).sort(), ["busy.json", "keep.json"]);
+    assert.equal(fs.existsSync(path.join(filesRoot, "done")), false);
+    assert.deepEqual(runs.list().map((r) => r.id).sort(), ["busy", "keep"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("olderThan() goes by last activity and keeps flagged runs and ones still watching", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dash-runs-"));
+  try {
+    const runs = new RunManager(dir);
+    const write = (m: object) => fs.writeFileSync(path.join(dir, "runs", `${(m as any).id}.json`), JSON.stringify({ status: "succeeded", permissionMode: "auto", ...m }));
+    const now = Date.parse("2026-12-16T00:00:00Z");
+    const daysAgo = (n: number) => new Date(now - n * 86_400_000).toISOString();
+    write({ id: "old", startedAt: daysAgo(60), endedAt: daysAgo(59) });
+    write({ id: "old-replied", startedAt: daysAgo(60), turnStartedAt: daysAgo(2), endedAt: daysAgo(2) });
+    write({ id: "old-flagged", startedAt: daysAgo(60), endedAt: daysAgo(59), flagged: true });
+    write({ id: "old-watching", startedAt: daysAgo(60), endedAt: daysAgo(59), watch: { kind: "github-pr", endedAt: null } });
+    write({ id: "old-watch-done", startedAt: daysAgo(60), endedAt: daysAgo(59), watch: { kind: "github-pr", endedAt: daysAgo(40) } });
+    write({ id: "recent", startedAt: daysAgo(3), endedAt: daysAgo(3) });
+    assert.deepEqual(runs.olderThan(30, now).map((r) => r.id).sort(), ["old", "old-watch-done"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

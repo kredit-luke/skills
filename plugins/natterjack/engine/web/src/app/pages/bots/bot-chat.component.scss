@@ -1,0 +1,12 @@
+@use '../../shared/chat-page';
+.gear { position: absolute; top: 0; right: 0; width: 34px; height: 34px; display: inline-grid; place-items: center; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-soft); cursor: pointer; padding: 0; }
+.gear dash-icon { width: 17px; height: 17px; }
+.gear:hover { color: var(--ink); border-color: var(--border-strong); }
+.gear.off { opacity: .4; cursor: help; }
+/* Settings: a panel from the right over the page (not a route), so the chat stays where it was. */
+.scrim { position: fixed; inset: 0; background: rgba(15, 20, 35, .25); z-index: 70; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); z-index: 71; background: var(--surface); border-left: 1px solid var(--border-strong); box-shadow: var(--shadow-lg); overflow-y: auto; animation: slide-in .16s ease-out; }
+.drawer-h { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 14px 18px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.drawer-h h2 { flex: 1; margin: 0; font-size: 16px; }
+.drawer-h .x { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: var(--ink-soft); padding: 2px 6px; }
+@keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }

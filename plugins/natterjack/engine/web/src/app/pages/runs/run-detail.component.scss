@@ -65,13 +65,25 @@
 .ev { font-size: 0.78rem; line-height: 1.5; }
 .ev.text { color: var(--text); padding: 0.1rem 0; overflow-wrap: anywhere; }
 .ev.sys { font-size: 0.68rem; color: var(--text-faint); font-family: var(--mono); }
-.ev.tool { font-family: var(--mono); font-size: 0.7rem; background: #fff; border: 1px solid var(--border-strong); border-radius: 7px; padding: 0.35rem 0.55rem; color: var(--text-muted); cursor: pointer; }
-.ev.tool .tl { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
-.ev.tool .mk { color: var(--green); width: 10px; flex: none; }
+.ev.tool, .ev.steps { font-family: var(--mono); font-size: 0.7rem; background: #fff; border: 1px solid var(--border-strong); border-radius: 7px; padding: 0.35rem 0.55rem; color: var(--text-muted); cursor: pointer; }
+.ev.tool .tl, .steps-h { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.ev.tool .mk, .steps-h .mk { color: var(--green); width: 10px; flex: none; }
 .ev.tool.err .mk { color: var(--red); }
-.ev.tool b { color: var(--brand-700); font-weight: 600; flex: none; }
-.ev.tool .lb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ev.tool b, .steps-h b, .steps-h .kinds { color: var(--brand-700); font-weight: 600; flex: none; }
+.ev.tool .lb, .steps-h .last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ev.tool.open .lb { white-space: normal; }
+/* Step group: back-to-back tool calls as one row (a button), its calls flush inside once opened. */
+.ev.steps { padding: 0; cursor: default; }
+.steps-h { all: unset; box-sizing: border-box; width: 100%; display: flex; gap: 6px; align-items: baseline; padding: 0.35rem 0.55rem; cursor: pointer; }
+.steps-h:focus-visible { outline: 2px solid var(--accent); }
+.ev.steps.err { border-color: rgba(239,68,68,0.35); }
+.steps-h .kinds { color: inherit; font-weight: 400; }
+.steps-h .failed { color: var(--red); flex: none; }
+.steps-h .last { flex: 1; color: var(--text-faint); }
+.steps-h .last.live { color: var(--accent); }
+.steps-b { border-top: 1px solid var(--border); padding: 0 0.2rem; }
+.steps-b .ev.tool { border: 0; border-radius: 0; padding: 0.25rem 0.35rem; }
+.steps-b .ev.tool + .ev.tool { border-top: 1px dashed var(--border); }
 .ev.tool .out { white-space: pre-wrap; margin-top: 0.35rem; color: var(--text-faint); max-height: 16rem; overflow: auto; border-top: 1px dashed var(--border); padding-top: 0.35rem; cursor: text; overflow-wrap: anywhere; }
 .ev.tool.err { border-color: rgba(239,68,68,0.35); color: var(--red); }
 .ev.turn-h { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--brand-700); }
@@ -111,6 +123,7 @@
 .tabs button.on { color: var(--brand-800); font-weight: 600; border-bottom-color: var(--ok); }
 .tabs .n { font-family: var(--font-mono); font-size: 10.5px; background: var(--purple-bg); color: var(--brand-800); border-radius: 99px; padding: 0 6px; }
 .tabs .n.up { background: var(--green-bg); color: var(--green); }
+.tabs .n.alert { background: #FDECEA; color: var(--red); }
 .tab-body { display: block; background: var(--paper); max-height: var(--feed-max-h); min-height: 220px; overflow-y: auto; }
 .issue-tab { padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 12px; }
 

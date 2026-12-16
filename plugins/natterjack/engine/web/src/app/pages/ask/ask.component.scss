@@ -1,9 +1,9 @@
-.ask-layout { max-width: 1000px; }
-.ask-box { padding: 14px 16px 6px; display: flex; flex-direction: column; gap: 10px; overflow: visible; }
-.ask-box ::ng-deep textarea { font-family: var(--font-body); font-size: 15px; line-height: 1.5; min-height: 120px; }
-.ask-opts { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
-.ask-opts label:not(.chk) { display: flex; flex-direction: column; gap: 4px; font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .12em; }
-.ask-opts .chk { padding-bottom: 8px; }
-.hint { padding: 0 0 8px; }
+@use '../../shared/chat-page';
+/* The page's own icon where a bot page has the bot's avatar. */
+.page-ic { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--brand-800); color: #fff; margin-bottom: 6px; }
+.page-ic dash-icon { width: 26px; height: 26px; }
+.ask-opts { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ask-opts .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.ws { font-size: 13px; }
 .bot-sel { display: inline-flex; align-items: center; gap: 6px; }
-.bot-llm { align-self: flex-end; padding-bottom: 8px; font-size: 13px; color: var(--text-muted); }
+.bot-llm { font-size: 13px; color: var(--text-muted); }

@@ -62,14 +62,30 @@ function hunk(oldText: string, newText: string): string {
     [...ctxBefore.map((l) => ' ' + l), ...del.map((l) => '-' + l), ...add.map((l) => '+' + l), ...ctxAfter.map((l) => ' ' + l)].join('\n') + '\n';
 }
 
-/** "+3 −1" for a tool row, or '' when the call isn't an edit. */
-export function editStat(name: string, input: Record<string, any> | null | undefined): string {
+/** Lines an edit-tool call adds and removes, or null when the call isn't an edit. */
+export function editCounts(name: string, input: Record<string, any> | null | undefined): { add: number; del: number } | null {
   const d = editDiff(name, input);
-  if (!d) return '';
+  if (!d) return null;
   let add = 0, del = 0;
   for (const l of d.split('\n')) {
     if (l.startsWith('+++') || l.startsWith('---')) continue;
     if (l.startsWith('+')) add++; else if (l.startsWith('-')) del++;
   }
-  return `+${add} −${del}`;
+  return { add, del };
+}
+
+/** "+3 −1" for a tool row, or '' when the call isn't an edit. */
+export function editStat(name: string, input: Record<string, any> | null | undefined): string {
+  const c = editCounts(name, input);
+  return c ? `+${c.add} −${c.del}` : '';
+}
+
+/** "+72 −13" summed over a step group's edits, or '' when it has none. */
+export function editStatSum(tools: readonly { name: string; input: Record<string, any> | null | undefined }[]): string {
+  let add = 0, del = 0, any = false;
+  for (const t of tools) {
+    const c = editCounts(t.name, t.input);
+    if (c) { any = true; add += c.add; del += c.del; }
+  }
+  return any ? `+${add} −${del}` : '';
 }
