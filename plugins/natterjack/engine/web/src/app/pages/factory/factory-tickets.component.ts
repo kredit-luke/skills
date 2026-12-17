@@ -68,10 +68,10 @@ const STATE: Record<FactoryItem['state'], { label: string; cls: string }> = {
           @if (it.waitingGate; as g) {
             <section class="decide" [attr.aria-label]="'Decide the ' + g.label + ' for ' + it.ticket">
               <p class="ask"><b>Waiting for a decision at the {{ g.label }}</b><span class="faint">since {{ rel(g.since) }}</span>@if (g.reason) { <span class="faint">{{ g.reason }}</span> }</p>
-              @if (it.plan || it.runIds.length) {
+              @if (it.plan || it.implementRunId) {
                 <div class="plan-bar">
                   @if (it.plan) { <button class="linkish" type="button" (click)="togglePlan(it.ticket)">{{ plans()[it.ticket] !== undefined ? 'Hide the plan' : 'Read the plan' }}</button> }
-                  @if (it.runIds.length) {
+                  @if (it.implementRunId) {
                     <button class="linkish" type="button" (click)="toggleChanges(it.ticket)" [attr.aria-expanded]="changesOpen().has(it.ticket)">{{ changesOpen().has(it.ticket) ? 'Hide the changes' : 'Show the changes' }}</button>
                   }
                   @if (plans()[it.ticket]) {
@@ -85,9 +85,9 @@ const STATE: Record<FactoryItem['state'], { label: string; cls: string }> = {
                   @if (rawPlans().has(it.ticket)) { <pre class="plan">{{ p }}</pre> }
                   @else { <div class="plan md tight" [innerHTML]="p | md | trustedHtml"></div> }
                 }
-                <!-- The latest run's Changes tab: its worktree's repos against where each branch left main, so the whole ticket. -->
-                @if (changesOpen().has(it.ticket) && it.runIds.length) {
-                  <div class="gate-changes" [attr.aria-label]="it.ticket + ' changes'"><dash-run-changes [runId]="it.runIds[0]" /></div>
+                <!-- The newest implement run's Changes view, whole branch: every repo against where its branch left main, so work from earlier runs counts too. -->
+                @if (changesOpen().has(it.ticket) && it.implementRunId; as runId) {
+                  <div class="gate-changes" [attr.aria-label]="it.ticket + ' changes'"><dash-run-changes [runId]="runId" [wholeBranch]="true" /></div>
                 }
               }
               @if (it.implementLive) {

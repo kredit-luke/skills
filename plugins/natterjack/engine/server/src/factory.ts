@@ -809,11 +809,15 @@ export interface FactoryRun {
  * The run a person's gate approval continues: the ticket's newest implement run (`runs` newest
  * first), when its last turn ended normally, which is how a run that stopped at a gate ends.
  * Null when that run failed, was stopped, is still going or moved away: a new run starts instead.
+ * Also null for a run started before today: the daily budgets count a run's cost on the day it
+ * started, so continuing yesterday's run would spend today's money uncounted.
  */
-export function gateContinuation(runs: FactoryRun[], ticket: string): FactoryRun | null {
+export function gateContinuation(runs: FactoryRun[], ticket: string, now = Date.now()): FactoryRun | null {
   const t = ticket.toLowerCase();
   const latest = runs.find((r) => r.implement && r.ticket?.toLowerCase() === t);
-  return latest && latest.status === "succeeded" ? latest : null;
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  return latest && latest.status === "succeeded" && Date.parse(latest.startedAt) >= day.getTime() ? latest : null;
 }
 
 /**
@@ -821,7 +825,8 @@ export function gateContinuation(runs: FactoryRun[], ticket: string): FactoryRun
  * implementing the ticket and the skill checks the gate again (it passes: a person approved it).
  */
 export function gateApprovalReply(implementPrompt: string, gate: FactoryGateId, by: string, note: string | null): string {
-  const said = note && note.trim() ? ` Their note: ${note.trim()}` : "";
+  // The 2,000 characters recordGateDecision keeps: a longer note would make the reply too long to send.
+  const said = note && note.trim() ? ` Their note: ${note.trim().slice(0, 2000)}` : "";
   return `${implementPrompt}\n\n${by} approved the ${GATE_LABELS[gate] || gate} on the Factory page.${said}\n`
     + "You stopped at that gate earlier in this conversation: carry on from there, with what you already know about the ticket.";
 }
@@ -1007,6 +1012,7 @@ export function buildBoard(cfg: FactoryConfig, configured: boolean, manifests: F
       approverRating: ratingOf(m, assessed),
       overridable: overridable ? { gate: overridable.id, by: overridable.by!, at: overridable.at } : null,
       runIds: mine.map((r) => r.id),
+      implementRunId: mine.find((r) => r.implement)?.id ?? null,
       askingRunId: (mine.find((r) => r.status === "waiting" && r.implement) || mine.find((r) => r.status === "waiting"))?.id ?? null,
       implementLive: mine.some((r) => r.implement && (r.status === "running" || r.status === "waiting")),
       steps: itemStepList,

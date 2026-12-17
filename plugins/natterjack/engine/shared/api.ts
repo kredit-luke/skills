@@ -1381,6 +1381,8 @@ export interface FactoryItem {
   overridable: { gate: FactoryGateId; by: string; at: string } | null;
   /** Runs for this ticket, newest first. */
   runIds: string[];
+  /** The newest implement run of this ticket (not an Explain or other run that names it), or null. */
+  implementRunId?: string | null;
   /** A run of this ticket waiting on an answer (an implement run first), or null. */
   askingRunId: string | null;
   /** An implement run of this ticket is going (running or asking): its gates are decided there. */

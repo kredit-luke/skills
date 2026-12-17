@@ -2607,11 +2607,12 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     if (runMatch && runMatch[2] === "changes") {
       const meta = runs.get(runMatch[1]);
       if (!meta) return sendError(res, 404, "Unknown run");
+      // ?base=branch: against where each branch left main, ignoring the run's snapshots (the Factory gate's review of the whole ticket).
       // Still fresh: answered without reading the run's events (megabytes on a long run).
-      const cached = force ? null : runChanges.cached(meta);
+      const cached = force ? null : runChanges.cached(meta, q("base") === "branch");
       if (cached) return sendJson(res, cached);
       const events = runs.events(meta.id);
-      return sendJson(res, await runChanges.changes(meta, events, force, runWorktree(meta, events)));
+      return sendJson(res, await runChanges.changes(meta, events, force, runWorktree(meta, events), q("base") === "branch"));
     }
     if (runMatch && runMatch[2] === "md-file") {
       const meta = runs.get(runMatch[1]);
@@ -2631,7 +2632,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       const repo = String(q("repo") || ""), file = String(q("file") || "");
       if (!repo || !file || file.includes("..") || path.isAbsolute(file)) return sendError(res, 400, "Missing or invalid repo/file");
       const events = runs.events(meta.id);
-      return sendJson(res, { diff: await runChanges.fileDiff(meta, events, repo, file, runWorktree(meta, events)) });
+      return sendJson(res, { diff: await runChanges.fileDiff(meta, events, repo, file, runWorktree(meta, events), q("base") === "branch") });
     }
     if (runMatch && runMatch[2] === "continuation") {
       const cont = runs.continuation(runMatch[1]);
