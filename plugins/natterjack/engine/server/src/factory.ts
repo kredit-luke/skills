@@ -18,6 +18,7 @@ import type {
   FactoryItemStep, FactoryManifest, FactoryPreset, FactoryPresetPatch, FactoryRiskRule, FactoryScanner, FactorySpec, FactoryStageConfig, FactoryStageId, FactoryStepStatus, MergeMethod, ReviewRelated, RunStatus, Severity, SpecCheckId,
 } from "../../shared/api.ts";
 import { pipelineOrder, withPresetPatch } from "../../shared/factory-rules.ts";
+import { BOT_ID_RE } from "./bots.ts";
 import { CONFIG_DIR, LEDGER_DIR, readConfigFile, writeConfigFile } from "./config.ts";
 
 export const FACTORY_FILE = "factory.json";
@@ -66,7 +67,7 @@ export function defaultFactoryConfig(): FactoryConfig {
     enabled: false,
     preset: "supervised",
     mode: "interactive",
-    intake: { states: [], labels: [], auto: false, everyMinutes: 30, unassigned: false },
+    intake: { states: [], labels: [], auto: false, everyMinutes: 30, unassigned: false, bot: null },
     limits: { wip: 3, itemBudgetUsd: null, dayBudgetUsd: null, itemHours: null },
     stages: STAGE_IDS.map((id) => stage(id, !["align", "qa", "approve"].includes(id))),
     security: { agentReview: true, secretScan: true, scanners: SUGGESTED_SCANNERS.filter((s) => s.when).map((s) => ({ ...s })), failOn: "high" },
@@ -169,6 +170,8 @@ export function normalizeFactoryConfig(raw: any): FactoryConfig {
       states: strs(raw.intake?.states) ?? [], labels: strs(raw.intake?.labels) ?? [],
       auto: raw.intake?.auto === true, everyMinutes: Math.round(num(raw.intake?.everyMinutes, d.intake.everyMinutes, 5, 1440)),
       unassigned: raw.intake?.unassigned === true,
+      // A bot id as it is (not rewritten): anything else is no bot.
+      bot: typeof raw.intake?.bot === "string" && BOT_ID_RE.test(raw.intake.bot) ? raw.intake.bot : null,
     },
     limits: {
       wip: Math.round(num(lim.wip, d.limits.wip, 1, 50)),

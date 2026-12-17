@@ -33,7 +33,7 @@ test("normalize keeps good values, drops bad ones and fills the rest", () => {
     approver: { enabled: true, samplingPct: 250, mergeMethod: "rebase" },
   });
   assert.equal(c.preset, "custom");
-  assert.deepEqual(c.intake, { states: ["Ready"], labels: ["factory"], auto: false, everyMinutes: 30, unassigned: false });
+  assert.deepEqual(c.intake, { states: ["Ready"], labels: ["factory"], auto: false, everyMinutes: 30, unassigned: false, bot: null });
   assert.deepEqual(c.limits, { wip: 1, itemBudgetUsd: 12.5, dayBudgetUsd: null, itemHours: 2 });
   assert.deepEqual(c.stages.slice(0, 3).map((s) => [s.id, s.on, s.agent, s.model]), [["build", true, null, null], ["qa", true, "codex", "gpt-5"], ["align", false, null, null]]);
   assert.equal(c.stages.length, 10);
@@ -44,6 +44,18 @@ test("normalize keeps good values, drops bad ones and fills the rest", () => {
   assert.deepEqual(c.approver.ignoreForSize, [], "no paths are left out of the size rules by default");
   assert.deepEqual(normalizeFactoryConfig({ approver: { ignoreForSize: [" **/*.spec.ts ", "**/*.spec.ts", "", 7] } }).approver.ignoreForSize, ["**/*.spec.ts"]);
   assert.deepEqual(normalizeFactoryConfig({ approver: { ignoreForSize: "**/*.spec.ts" } }).approver.ignoreForSize, []);
+});
+
+test("intake.bot: a good bot id is kept; a bad one or none is null", () => {
+  const bot = (v: unknown) => normalizeFactoryConfig({ intake: { states: ["Ready"], bot: v } }).intake.bot;
+  assert.equal(bot("factory-bot"), "factory-bot");
+  assert.equal(bot("Factory Bot"), null);
+  assert.equal(bot("-x"), null);
+  assert.equal(bot(" factory-bot "), null, "not trimmed into a different id");
+  assert.equal(bot("a".repeat(41)), null);
+  assert.equal(bot(42), null);
+  assert.equal(normalizeFactoryConfig({ intake: { states: ["Ready"] } }).intake.bot, null);
+  assert.equal(defaultFactoryConfig().intake.bot, null);
 });
 
 test("presets set gates, mode and the Approver, and keep the rest", () => {
@@ -411,6 +423,7 @@ test("the multirepo scripts read the policy as the dashboard does", async (t) =>
     { approver: { enforce: "yes", identity: "", highRiskLabels: "security" } },
     { approver: { ignoreForSize: [" **/*.spec.ts ", "**/*.spec.ts", "", 7, "**/__snapshots__/**"] } }, { approver: { ignoreForSize: "**/*.spec.ts" } },
     { intake: { states: ["Ready", " ready "], labels: ["factory"], auto: true, everyMinutes: 2 } }, { intake: { auto: "yes", everyMinutes: "45", unassigned: true } },
+    { intake: { bot: "factory-bot" } }, { intake: { bot: "Factory Bot" } }, { intake: { bot: 7 } },
   ];
   for (const raw of inputs) {
     const d = normalizeFactoryConfig(raw);

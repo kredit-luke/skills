@@ -164,6 +164,11 @@ export interface RunMeta {
   /** Started as a bot (Bot.id): its instructions and memory are in every turn, and the Runs page lists it in the bot's channel. */
   botId?: string;
   /**
+   * `botId` is only a tag (factory.json intake.bot): the run shows in the bot's channel, but it
+   * didn't get the bot's settings, instructions or memory, and a routine it proposes isn't the bot's.
+   */
+  botTagOnly?: boolean;
+  /**
    * The latest turn wasn't started by a person: a routine, a watch's wake-up, or the dashboard's
    * answer to an autonomous run. A bot creates routines on its own only from a person's turn.
    */
@@ -1100,8 +1105,10 @@ export interface FactoryConfig {
    * whether the dashboard pulls them in on its own every `everyMinutes`, up to the WIP limit. Each
    * person's dashboard takes the ones assigned to them on the tracker; `unassigned`: unassigned ones
    * too, each claimed (assigned to them) before it starts, so two dashboards never take the same one.
+   * `bot`: the implement runs it starts show in this bot's channel. A tag only: the bot's settings,
+   * instructions and memory don't apply; a dashboard without that bot starts them untagged.
    */
-  intake: { states: string[]; labels: string[]; auto: boolean; everyMinutes: number; unassigned: boolean };
+  intake: { states: string[]; labels: string[]; auto: boolean; everyMinutes: number; unassigned: boolean; bot: string | null };
   limits: {
     /** Items in flight at once. */
     wip: number;

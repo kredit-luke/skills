@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { RunMeta } from "../../shared/api.ts";
-import { BUILT_IN_BOT_ICONS, Bots, ICON_MAX_BYTES, autoCreatesRoutine, botId, botPrompt, builderPrompt, checkBot, iconKind, iconPrompt, sanitizeSvg, sharePrompt, svgFromAnswer } from "../src/bots.ts";
+import { BUILT_IN_BOT_ICONS, Bots, ICON_MAX_BYTES, autoCreatesRoutine, botId, botPrompt, botTag, builderPrompt, checkBot, iconKind, iconPrompt, sanitizeSvg, sharePrompt, svgFromAnswer } from "../src/bots.ts";
 import { Routines, checkRoutine } from "../src/routines.ts";
 import { RunManager, applyBotBlock, applyRoutineBlock, drainable } from "../src/runs.ts";
 import { agentOf } from "../src/agents/index.ts";
@@ -219,6 +219,36 @@ test("autoCreatesRoutine: only a bot's routine, proposed in a turn a person star
   assert.equal(autoCreatesRoutine({ ...base, routineProposal: { ...proposal, routineId: "done" } }), false, "already created");
   assert.equal(autoCreatesRoutine({ ...base, routineProposal: { ...proposal, proposedAt: "2026-12-15T09:00:00.000Z" } }), false, "an earlier turn's");
   assert.equal(autoCreatesRoutine({ ...base, routineProposal: null }), false);
+  assert.equal(autoCreatesRoutine({ ...base, botTagOnly: true }), false, "only tagged (factory intake): not the bot's, so only proposed");
+});
+
+test("botTag: factory intake's bot tags the run when this dashboard has it; otherwise no tag and a warning", () => {
+  const has = (id: string) => id === "factory-bot";
+  assert.deepEqual(botTag("factory-bot", has), { botId: "factory-bot", warning: null });
+  const missing = botTag("someone-elses", has);
+  assert.equal(missing.botId, undefined);
+  assert.match(missing.warning!, /no bot someone-elses on this dashboard; the run isn't tagged/);
+  assert.deepEqual(botTag(null, has), { botId: undefined, warning: null });
+  assert.deepEqual(botTag(undefined, has), { botId: undefined, warning: null });
+});
+
+test("applyRoutineBlock in a run only tagged with a bot: an ordinary routine, from the run's own settings", () => {
+  const meta = { workspace: "main", model: "opus", effort: "medium", botId: "factory-bot", botTagOnly: true, routineProposal: null } as unknown as RunMeta;
+  applyRoutineBlock(meta, '<<ROUTINE>>{"label":"Nightly","prompt":"x","at":"02:00"}<</ROUTINE>>');
+  const routine = meta.routineProposal!.routine as { bot?: string; workspace?: string; model?: string; effort?: string };
+  assert.equal(routine.bot, undefined, "not the bot's schedule");
+  assert.deepEqual([routine.workspace, routine.model, routine.effort], ["main", "opus", "medium"]);
+});
+
+test("a run started with a tag keeps botTagOnly; without a bot id there's nothing to mark", async () => {
+  const ledger = fs.mkdtempSync(path.join(TMP, "ledger-"));
+  const runs = new RunManager(ledger);
+  const tagged = await settled(runs, runs.start({ prompt: "hi", cwd: ledger, botId: "factory-bot", botTagOnly: true }).id);
+  assert.equal(tagged.botId, "factory-bot");
+  assert.equal(tagged.botTagOnly, true);
+  assert.equal(tagged.extraPrompt, null, "no bot prompt or memory with a tag");
+  const plain = await settled(runs, runs.start({ prompt: "hi", cwd: ledger, botTagOnly: true }).id);
+  assert.equal(plain.botTagOnly, undefined);
 });
 
 // ------------------------------------------------------------ runs as a bot
