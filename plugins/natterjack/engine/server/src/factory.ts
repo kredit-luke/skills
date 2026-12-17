@@ -805,6 +805,27 @@ export interface FactoryRun {
   implement?: boolean;
 }
 
+/**
+ * The run a person's gate approval continues: the ticket's newest implement run (`runs` newest
+ * first), when its last turn ended normally, which is how a run that stopped at a gate ends.
+ * Null when that run failed, was stopped, is still going or moved away: a new run starts instead.
+ */
+export function gateContinuation(runs: FactoryRun[], ticket: string): FactoryRun | null {
+  const t = ticket.toLowerCase();
+  const latest = runs.find((r) => r.implement && r.ticket?.toLowerCase() === t);
+  return latest && latest.status === "succeeded" ? latest : null;
+}
+
+/**
+ * The reply that continues it. It leads with the implement prompt, so the run still counts as
+ * implementing the ticket and the skill checks the gate again (it passes: a person approved it).
+ */
+export function gateApprovalReply(implementPrompt: string, gate: FactoryGateId, by: string, note: string | null): string {
+  const said = note && note.trim() ? ` Their note: ${note.trim()}` : "";
+  return `${implementPrompt}\n\n${by} approved the ${GATE_LABELS[gate] || gate} on the Factory page.${said}\n`
+    + "You stopped at that gate earlier in this conversation: carry on from there, with what you already know about the ticket.";
+}
+
 const WHO: Record<FactoryGateMode, string> = { human: "you", approver: "the Approver", auto: "its checks", off: "" };
 
 /**

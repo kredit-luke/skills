@@ -9,6 +9,7 @@ import { ToastService } from '../../core/toast.service';
 import { relTime } from '../../core/util';
 import { MdPipe } from '../../core/md.pipe';
 import { TrustedHtmlPipe } from '../../core/trusted-html.pipe';
+import { RunChangesComponent } from '../runs/run-changes.component';
 import { approverVerdict, checkMark, duration, gateName, guideLink, specLevel } from './factory.util';
 
 const STEP_MARK: Record<FactoryStepState, string> = { done: '✓', running: '●', failed: '✕', waiting: '!', skipped: '–', pending: '○' };
@@ -25,7 +26,7 @@ const STATE: Record<FactoryItem['state'], { label: string; cls: string }> = {
  */
 @Component({
   selector: 'dash-factory-tickets',
-  imports: [RouterLink, FormsModule, MdPipe, TrustedHtmlPipe],
+  imports: [RouterLink, FormsModule, MdPipe, TrustedHtmlPipe, RunChangesComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <ul class="items">
@@ -67,9 +68,12 @@ const STATE: Record<FactoryItem['state'], { label: string; cls: string }> = {
           @if (it.waitingGate; as g) {
             <section class="decide" [attr.aria-label]="'Decide the ' + g.label + ' for ' + it.ticket">
               <p class="ask"><b>Waiting for a decision at the {{ g.label }}</b><span class="faint">since {{ rel(g.since) }}</span>@if (g.reason) { <span class="faint">{{ g.reason }}</span> }</p>
-              @if (it.plan) {
+              @if (it.plan || it.runIds.length) {
                 <div class="plan-bar">
-                  <button class="linkish" type="button" (click)="togglePlan(it.ticket)">{{ plans()[it.ticket] !== undefined ? 'Hide the plan' : 'Read the plan' }}</button>
+                  @if (it.plan) { <button class="linkish" type="button" (click)="togglePlan(it.ticket)">{{ plans()[it.ticket] !== undefined ? 'Hide the plan' : 'Read the plan' }}</button> }
+                  @if (it.runIds.length) {
+                    <button class="linkish" type="button" (click)="toggleChanges(it.ticket)" [attr.aria-expanded]="changesOpen().has(it.ticket)">{{ changesOpen().has(it.ticket) ? 'Hide the changes' : 'Show the changes' }}</button>
+                  }
                   @if (plans()[it.ticket]) {
                     <span class="seg" role="group" aria-label="Show the plan as">
                       <button type="button" [class.on]="!rawPlans().has(it.ticket)" [attr.aria-pressed]="!rawPlans().has(it.ticket)" (click)="setRaw(it.ticket, false)">Preview</button>
@@ -80,6 +84,10 @@ const STATE: Record<FactoryItem['state'], { label: string; cls: string }> = {
                 @if (plans()[it.ticket]; as p) {
                   @if (rawPlans().has(it.ticket)) { <pre class="plan">{{ p }}</pre> }
                   @else { <div class="plan md tight" [innerHTML]="p | md | trustedHtml"></div> }
+                }
+                <!-- The latest run's Changes tab: its worktree's repos against where each branch left main, so the whole ticket. -->
+                @if (changesOpen().has(it.ticket) && it.runIds.length) {
+                  <div class="gate-changes" [attr.aria-label]="it.ticket + ' changes'"><dash-run-changes [runId]="it.runIds[0]" /></div>
                 }
               }
               @if (it.implementLive) {
@@ -258,6 +266,7 @@ const STATE: Record<FactoryItem['state'], { label: string; cls: string }> = {
     .plan-bar .seg button { padding: 2px 10px; font-size: 11.5px; }
     .plan { margin: 0; max-height: 420px; overflow: auto; overflow-wrap: anywhere; font-size: 12.5px; background: #fff; border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 12px; }
     pre.plan { white-space: pre-wrap; }
+    .gate-changes { max-height: 60vh; overflow: auto; background: #fff; border: 1px solid var(--line-soft); border-radius: 6px; }
     .answer { font-weight: 600; }
     @media (max-width: 700px) { .decide { margin-left: 0; } }
     .spec.tag { cursor: pointer; border: 0; font: inherit; font-size: 10.5px; }
@@ -300,6 +309,8 @@ export class FactoryTicketsComponent {
   readonly plans = signal<Record<string, string>>({});
   /** Plans shown as their markdown source rather than rendered. */
   readonly rawPlans = signal<Set<string>>(new Set());
+  /** Tickets whose gate panel shows the latest run's changes. */
+  readonly changesOpen = signal<Set<string>>(new Set());
   readonly busy = signal<string | null>(null);
   /** A clock for steps still going (the board only changes when something is reported). */
   private readonly now = signal(Date.now());
@@ -332,7 +343,11 @@ export class FactoryTicketsComponent {
     this.rawPlans.update((s) => { const n = new Set(s); raw ? n.add(ticket) : n.delete(ticket); return n; });
   }
 
-  /** Records the decision; approving and continuing starts the ticket's next implement run. */
+  toggleChanges(ticket: string): void {
+    this.changesOpen.update((s) => { const n = new Set(s); n.has(ticket) ? n.delete(ticket) : n.add(ticket); return n; });
+  }
+
+  /** Records the decision; approving and continuing carries the ticket on (its last run, or a new one). */
   async decide(it: FactoryItem, decision: 'approved' | 'rejected', resume: boolean): Promise<void> {
     const g = it.waitingGate;
     if (!g) return;
@@ -341,7 +356,7 @@ export class FactoryTicketsComponent {
       const r = await this.api.post<FactoryGateResult>('/api/factory/gate', { ticket: it.ticket, gate: g.id, decision, note: this.notes()[it.ticket] || '', resume });
       this.setNote(it.ticket, '');
       if (decision === 'rejected') this.toast.show(`Rejected ${it.ticket} at the ${g.label}.`);
-      else if (r.run) this.toast.show(`Approved ${it.ticket} at the ${g.label}; a run carries it on.`);
+      else if (r.run) this.toast.show(`Approved ${it.ticket} at the ${g.label}; ${r.continued ? 'its last run carries on' : 'a new run carries it on'}.`);
       else if (r.launchError) this.toast.error(`Approved, but no run started: ${r.launchError}`);
       else this.toast.show(`Approved ${it.ticket} at the ${g.label}.`);
     } catch (e) {

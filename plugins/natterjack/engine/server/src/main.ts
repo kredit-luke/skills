@@ -22,7 +22,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { restartSelf } from "./self-restart.ts";
-import type { Boot, BotsResponse, DeleteRunsResponse, FactoryIntake, FactoryNotice, ImportRunJob, LaunchRequest, ProfileInfo, PublishPlanResponse, Routine, RoutinesResponse, RunEvent, RunMeta, SessionFolder, SessionFoldersResponse, TerminalSession, TerminalSessionsResponse } from "../../shared/api.ts";
+import type { Boot, BotsResponse, DeleteRunsResponse, FactoryGateId, FactoryGateResult, FactoryIntake, FactoryNotice, ImportRunJob, LaunchRequest, ProfileInfo, PublishPlanResponse, Routine, RoutinesResponse, RunEvent, RunMeta, SessionFolder, SessionFoldersResponse, TerminalSession, TerminalSessionsResponse } from "../../shared/api.ts";
 import { implementTicket, runTicket } from "../../shared/run-ticket.ts";
 import { runWorkspace } from "../../shared/run-workspace.ts";
 import { CLAUDE_SESSION_ENV } from "./claude.ts";
@@ -49,7 +49,7 @@ import { hardware } from "./hardware.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
-import { type FactoryRun, type FoundPr, type PrLookup, type PrLookupHistory, addDiscoveredPrs, prLookups, runPrLookups, webhookTarget, auditCsv, auditRows, buildBoard, factoryConfigState, factoryLaunchBlocker, factoryNotices, inFlightTickets, intakeCandidates, manifestFile, normalizeManifest, overrideGateDecision, rateAssessment, readManifests, readPlan, recordGateDecision, relatedPrs, saveFactoryConfig, setPrStates } from "./factory.ts";
+import { type FactoryRun, type FoundPr, type PrLookup, type PrLookupHistory, addDiscoveredPrs, gateApprovalReply, gateContinuation, prLookups, runPrLookups, webhookTarget, auditCsv, auditRows, buildBoard, factoryConfigState, factoryLaunchBlocker, factoryNotices, inFlightTickets, intakeCandidates, manifestFile, normalizeManifest, overrideGateDecision, rateAssessment, readManifests, readPlan, recordGateDecision, relatedPrs, saveFactoryConfig, setPrStates } from "./factory.ts";
 import { Watcher, commandAllowed } from "./watches.ts";
 import { Usage } from "./usage.ts";
 import { UsageHistory } from "./usage-history.ts";
@@ -674,6 +674,29 @@ function factoryBlocker(prompt: string): string | null {
   const state = factoryConfigState(true);
   if (!state.exists || state.error || !state.config.enabled) return null;
   return factoryLaunchBlocker(state.config, true, ticket, readManifests(undefined, Infinity).manifests, factoryRuns());
+}
+
+/**
+ * Carries a ticket on after a person approves a gate. The run that stopped at the gate takes the
+ * approval as a reply, so it keeps its context (review findings, why it chose what it did, the
+ * person's note) and the ticket stays on one run. A new implement run when there's none to continue,
+ * or it can't take a reply right now (409).
+ */
+function carryTicketOn(ticket: string, auto: boolean, gate: FactoryGateId, by: string, note: string | null): { run: RunMeta; continued: boolean } {
+  const presetId = deck.config().issues.implementPreset;
+  const preset = deck.preset(presetId);
+  const last = preset ? gateContinuation(factoryRuns(), ticket) : null;
+  if (last) {
+    const prompt = deck.renderPrompt(preset, { ticket }, { auto });
+    const blocker = factoryBlocker(prompt);
+    if (blocker) throw httpError(429, blocker);
+    try {
+      return { run: replyToRun(last.id, { text: gateApprovalReply(prompt, gate, by, note) }), continued: true };
+    } catch (e) {
+      if ((e as { status?: number }).status !== 409) throw e;
+    }
+  }
+  return { run: launchRun({ presetId, args: { ticket }, options: { auto } }, "factory"), continued: false };
 }
 
 /** The worktree a run worked in (the run page's rule) and its repos, or null for a run that stayed in main. */
@@ -3080,16 +3103,16 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         return sendJson(res, { by, run: null, launchError: null });
       }
       const m = await recordGateDecision(ticket, body.gate, body.decision, by, note, { guard: refuseIfGoing });
-      let run = null, launchError = null;
+      let run = null, continued = false, launchError = null;
       // The merge gate is decided on the code host: approving records it, it never starts a run.
       if (body.decision === "approved" && body.resume !== false && body.gate !== "merge") {
         try {
           refuseIfGoing();
-          run = launchRun({ presetId: deck.config().issues.implementPreset, args: { ticket: m.ticket }, options: { auto: m.mode === "autonomous" } }, "factory");
+          ({ run, continued } = carryTicketOn(m.ticket, m.mode === "autonomous", body.gate, by, note));
         } catch (e) { launchError = (e as Error).message; }
       }
       live.refresh("factory");
-      return sendJson(res, { by, run, launchError });
+      return sendJson(res, { by, run, continued, launchError } satisfies FactoryGateResult);
     } finally {
       deciding.delete(key);
     }

@@ -1430,8 +1430,10 @@ export interface FactoryGateDecision {
 export interface FactoryGateResult {
   /** Who it was recorded as. */
   by: string;
-  /** The run started to carry on, or null (not asked, rejected, or refused: see launchError). */
+  /** The run that carries on, or null (not asked, rejected, or refused: see launchError). */
   run: RunMeta | null;
+  /** True when `run` is the ticket's last implement run, continued with the approval; false when it's a new one. */
+  continued?: boolean;
   launchError: string | null;
 }
 
