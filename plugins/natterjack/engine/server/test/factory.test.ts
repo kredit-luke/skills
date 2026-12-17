@@ -7,7 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   applyPreset, boardColumns, buildBoard, defaultFactoryConfig, factoryConfigProblems, factoryConfigState, normalizeFactoryConfig,
-  GATE_IDS, SPEC_CHECKS, STAGE_IDS, approverStats, auditCsv, auditRows, factoryMetrics, factoryNotices, intakeCandidates, relatedPrs, setPrStates, addDiscoveredPrs, prLookups, runPrLookups, everyPrMerged, isInFlight, MERGED_LOOKUP_DAYS, PR_LOOKUP_CONCURRENCY, webhookTarget, NOTICE_EVENTS, factoryLaunchBlocker, manifestFile, normalizeManifest, overridableGate, overrideGateDecision, rateAssessment, readPlan, recordGateDecision, ticketFile, pipeline, placeItem, readManifests, saveFactoryConfig,
+  GATE_IDS, SPEC_CHECKS, STAGE_IDS, approverStats, auditCsv, auditRows, factoryMetrics, factoryNotices, intakeCandidates, relatedPrs, setPrStates, addDiscoveredPrs, prLookups, runPrLookups, everyPrMerged, isInFlight, MERGED_LOOKUP_DAYS, PR_LOOKUP_CONCURRENCY, webhookTarget, NOTICE_EVENTS, factoryLaunchBlocker, gateApprovalReply, gateContinuation, manifestFile, normalizeManifest, overridableGate, overrideGateDecision, rateAssessment, readPlan, recordGateDecision, ticketFile, pipeline, placeItem, readManifests, saveFactoryConfig,
 } from "../src/factory.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "factory-"));
@@ -566,7 +566,8 @@ test("Copilot on #114: only this round's request can be answered; the guard runs
   const run = (id: string, status: "waiting" | "running" | "succeeded", implement: boolean, startedAt: string) => ({ id, ticket: "ENG-2", status, costUsd: 0, startedAt, agent: "claude", model: null, implement });
   const item = (runs: any[]) => buildBoard(defaultFactoryConfig(), true, [manifest({ ticket: "ENG-2" })], runs).items[0];
   const a = item([run("impl", "waiting", true, t(1)), run("explain", "succeeded", false, t(2))]);
-  assert.deepEqual([a.askingRunId, a.implementLive, a.runIds[0]], ["impl", true, "explain"]);
+  assert.deepEqual([a.askingRunId, a.implementLive, a.runIds[0], a.implementRunId], ["impl", true, "explain", "impl"], "the gate's changes come from the implement run, not a newer Explain");
+  assert.equal(item([run("explain", "succeeded", false, t(2))]).implementRunId, null);
   const b = item([run("explain", "waiting", false, t(2)), run("impl", "succeeded", true, t(1))]);
   assert.deepEqual([b.askingRunId, b.implementLive], ["explain", false], "an Explain question doesn't hold the gate");
 });
@@ -960,4 +961,29 @@ test("validate.mjs knows every notice event", (t) => {
   const list = /const NOTICE_EVENTS = (\[[^\]]*\])/.exec(src);
   assert.ok(list, "validate.mjs has its NOTICE_EVENTS");
   assert.deepEqual(JSON.parse(list![1]), NOTICE_EVENTS);
+});
+
+test("a gate approval continues the ticket's newest implement run only when it ended normally", () => {
+  const now = new Date(2026, 11, 17, 15, 0).getTime();
+  const run = (id: string, ticket: string | null, status: any, implement = true, startedAt = new Date(2026, 11, 17, 9, 0).toISOString()) =>
+    ({ id, ticket, status, implement, costUsd: 0, startedAt, agent: "claude", model: null });
+  // Newest first, as runs.list() orders them: an Explain run and another ticket's run don't count.
+  const runs = [run("other", "ENG-2", "succeeded"), run("explain", "ENG-1", "succeeded", false), run("gate", "ENG-1", "succeeded"), run("older", "ENG-1", "succeeded")];
+  assert.equal(gateContinuation(runs, "eng-1", now)?.id, "gate");
+  // The newest one failed, was stopped, is going or moved away: a new run, never an older one.
+  for (const status of ["failed", "cancelled", "interrupted", "running", "waiting", "handedOff"]) {
+    assert.equal(gateContinuation([run("last", "ENG-1", status), run("older", "ENG-1", "succeeded")], "ENG-1", now), null, status);
+  }
+  assert.equal(gateContinuation([], "ENG-1", now), null);
+  // Started yesterday: the daily budgets count a run on the day it started, so a new run instead.
+  assert.equal(gateContinuation([run("last", "ENG-1", "succeeded", true, new Date(2026, 11, 16, 23, 0).toISOString())], "ENG-1", now), null);
+});
+
+test("the gate approval reply leads with the implement prompt and passes the note on", () => {
+  const r = gateApprovalReply("/multirepo:implement ENG-1 --auto", "prePr", "kim", "  rename the flag  ");
+  assert.ok(r.startsWith("/multirepo:implement ENG-1 --auto\n\n"), "still an implement turn");
+  assert.match(r, /kim approved the Pre-PR gate on the Factory page\. Their note: rename the flag\n/);
+  assert.doesNotMatch(gateApprovalReply("/implement ENG-1", "plan", "kim", "  "), /note/i);
+  // A note longer than the 2,000 characters the gate keeps is cut to them, so the reply still goes.
+  assert.ok(gateApprovalReply("/implement ENG-1", "plan", "kim", "x".repeat(30_000)).length < 2_500);
 });

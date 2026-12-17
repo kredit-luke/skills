@@ -141,8 +141,8 @@ export class RunChanges {
   }
 
   /** The run's last result while it's still fresh, else null. Needs no events: reading a big run's is the slow part of asking. */
-  cached(meta: RunMeta): Changes | null {
-    const hit = this.fresh(meta, this.lastKey.get(meta.id) || "");
+  cached(meta: RunMeta, wholeBranch = false): Changes | null {
+    const hit = this.fresh(meta, this.lastKey.get(meta.id + (wholeBranch ? "|branch" : "")) || "");
     return hit ? { scopes: hit.scopes, hasBaseline: this.read(meta.id).length > 0, computedAt: new Date(hit.at).toISOString() } : null;
   }
 
@@ -151,20 +151,23 @@ export class RunChanges {
    * `worktree`: the worktree the run worked in, if any, and its repos (absolute paths).
    * Only repos inside it are listed, and all of its repos are checked, since a
    * subagent's or git's changes don't show up as the run's own edits.
+   * `wholeBranch`: every repo against where its branch left the default branch, ignoring the
+   * run's snapshots, so work from before this run counts too (a Factory gate's review of a ticket).
    */
-  async changes(meta: RunMeta, events: RunEvent[], force = false, worktree: RunWorktree | null = null): Promise<Changes> {
-    const key = meta.id + "|" + (worktree?.path || "");
-    this.lastKey.set(meta.id, key);
+  async changes(meta: RunMeta, events: RunEvent[], force = false, worktree: RunWorktree | null = null, wholeBranch = false): Promise<Changes> {
+    const mode = wholeBranch ? "|branch" : "";
+    const key = meta.id + "|" + (worktree?.path || "") + mode;
+    this.lastKey.set(meta.id + mode, key);
     const hit = force ? null : this.fresh(meta, key);
     if (hit) return { scopes: hit.scopes, hasBaseline: this.read(meta.id).length > 0, computedAt: new Date(hit.at).toISOString() };
     const going = this.inFlight.get(key);
     if (going) return going;
-    const p = this.compute(meta, events, key, worktree).finally(() => this.inFlight.delete(key));
+    const p = this.compute(meta, events, key, worktree, wholeBranch).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, p);
     return p;
   }
 
-  private async compute(meta: RunMeta, events: RunEvent[], key: string, worktree: RunWorktree | null): Promise<Changes> {
+  private async compute(meta: RunMeta, events: RunEvent[], key: string, worktree: RunWorktree | null, wholeBranch: boolean): Promise<Changes> {
     const first = this.read(meta.id).sort((a, b) => a.turn - b.turn)[0] || null;
 
     const touched = new Set<string>();
@@ -177,7 +180,7 @@ export class RunChanges {
     const scopes: ChangeScope[] = [];
     await Promise.all(candidates.map(async (repo) => {
       if (!fs.existsSync(path.join(repo, ".git"))) return;
-      const s = await this.scope(meta, repo, worktree?.path || meta.cwd);
+      const s = await this.scope(meta, repo, worktree?.path || meta.cwd, wholeBranch);
       if (s && (s.files.length || s.commits.length || touched.has(repo))) scopes.push(s);
     }));
     scopes.sort((a, b) => a.repo.localeCompare(b.repo));
@@ -186,20 +189,20 @@ export class RunChanges {
   }
 
   /** Unified diff of one file in one of the run's changed repos. */
-  async fileDiff(meta: RunMeta, events: RunEvent[], repo: string, file: string, worktree: RunWorktree | null = null): Promise<string> {
-    const { scopes } = await this.changes(meta, events, false, worktree);
+  async fileDiff(meta: RunMeta, events: RunEvent[], repo: string, file: string, worktree: RunWorktree | null = null, wholeBranch = false): Promise<string> {
+    const { scopes } = await this.changes(meta, events, false, worktree, wholeBranch);
     const scope = scopes.find((s) => s.path === repo);
     const f = scope && scope.files.find((x) => x.file === file);
     if (!scope || !f) throw Object.assign(new Error("Not one of this run's changed files"), { status: 404 });
-    const base = await this.baseOf(meta, repo);
+    const base = await this.baseOf(meta, repo, wholeBranch);
     if (f.status === "??") return git(["diff", "--no-index", "--", nullDevice(), file], repo);
     return git(["diff", base.ref, "--", file], repo);
   }
 
   // ------------------------------------------------------------ internals
 
-  private async baseOf(meta: RunMeta, repo: string): Promise<{ ref: string; head: string; kind: "run-start" | "branch"; untracked: Set<string> }> {
-    const first = this.read(meta.id).sort((a, b) => a.turn - b.turn)[0];
+  private async baseOf(meta: RunMeta, repo: string, wholeBranch = false): Promise<{ ref: string; head: string; kind: "run-start" | "branch"; untracked: Set<string> }> {
+    const first = wholeBranch ? null : this.read(meta.id).sort((a, b) => a.turn - b.turn)[0];
     const b = first?.repos[repo];
     if (b) return { ref: b.snap, head: b.head, kind: "run-start", untracked: new Set(b.untracked) };
     // No snapshot: the branch's divergence from the default branch is the run's work. origin/HEAD
@@ -214,8 +217,8 @@ export class RunChanges {
   }
 
   /** `home`: the folder repo names are shown relative to (the run's worktree, else where it started). */
-  private async scope(meta: RunMeta, repo: string, home: string): Promise<ChangeScope | null> {
-    const base = await this.baseOf(meta, repo);
+  private async scope(meta: RunMeta, repo: string, home: string, wholeBranch = false): Promise<ChangeScope | null> {
+    const base = await this.baseOf(meta, repo, wholeBranch);
     if (!base.ref) return null;
     // One diff for both the statuses (--raw) and the line counts (--numstat): a process each is what costs.
     const [branch, diff, log, untrackedNow] = await Promise.all([

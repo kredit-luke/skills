@@ -192,3 +192,33 @@ test("a result is served again while fresh (longer once the run is over), and re
   assert.equal(rc.cached(m), null);
   fs.rmSync(ws, { recursive: true, force: true });
 });
+
+test("wholeBranch measures every repo from where its branch left main, so work from before the run counts", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "rc-"));
+  const runsDir = path.join(ws, "_runs");
+  fs.mkdirSync(runsDir);
+  const api = path.join(ws, "API");
+  repo(api);
+  // An earlier run's work on the ticket's branch, then this run starts (and snapshots).
+  g(api, "switch", "-q", "-c", "feature/T-1");
+  fs.writeFileSync(path.join(api, "b.txt"), "b\nearlier run\n");
+  g(api, "commit", "-q", "-am", "earlier run");
+  const rc = new RunChanges(runsDir);
+  await rc.snapshot(meta("w1", ws));
+  fs.writeFileSync(path.join(api, "a.txt"), "one\nthis run\n");
+  g(api, "commit", "-q", "-am", "this run");
+
+  const since = await rc.changes(meta("w1", ws), [], true);
+  assert.deepEqual(since.scopes[0].files.map((f) => f.file), ["a.txt"], "since the run started: this run's work only");
+  const whole = await rc.changes(meta("w1", ws), [], true, null, true);
+  const s = whole.scopes[0];
+  assert.equal(s.baseKind, "branch");
+  assert.deepEqual(s.files.map((f) => f.file), ["a.txt", "b.txt"]);
+  assert.deepEqual(s.commits.map((c) => c.message), ["this run", "earlier run"]);
+  assert.match(await rc.fileDiff(meta("w1", ws), [], api, "b.txt", null, true), /\+earlier run/);
+  await assert.rejects(rc.fileDiff(meta("w1", ws), [], api, "b.txt"), /Not one of this run/);
+  // Each mode has its own cached answer.
+  assert.deepEqual(rc.cached(meta("w1", ws))!.scopes[0].files.map((f) => f.file), ["a.txt"]);
+  assert.deepEqual(rc.cached(meta("w1", ws), true)!.scopes[0].files.map((f) => f.file), ["a.txt", "b.txt"]);
+  fs.rmSync(ws, { recursive: true, force: true });
+});

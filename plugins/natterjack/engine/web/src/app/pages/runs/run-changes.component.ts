@@ -20,7 +20,7 @@ const STATUS_LABEL: Record<string, string> = { M: 'modified', A: 'added', D: 'de
     <div class="changes">
       <div class="ch-h">
         <span>@if (data(); as d) { <b>{{ fileCount() }}</b> file{{ fileCount() === 1 ? '' : 's' }} changed in <b>{{ d.scopes.length }}</b> repo{{ d.scopes.length === 1 ? '' : 's' }} } @else { Checking the repos… }</span>
-        @if (data() && !data()!.hasBaseline) { <span class="tag" title="This run started before snapshots were recorded, so each repo is compared with main">compared with main</span> }
+        @if (data() && !data()!.hasBaseline && !wholeBranch()) { <span class="tag" title="This run started before snapshots were recorded, so each repo is compared with main">compared with main</span> }
         <span class="grow"></span>
         @if (running()) { <span class="live"><span class="spin"></span> updating while the agent works</span> }
         <button class="btn ghost sm" (click)="load(true)" [disabled]="busy()">Refresh</button>
@@ -70,6 +70,8 @@ export class RunChangesComponent implements OnDestroy {
    * working out the changes (git, in every repo) is slow and the transcript shouldn't wait on it.
    */
   readonly ready = input(true);
+  /** Every repo against where its branch left main, not since the run started: the whole ticket (a Factory gate). */
+  readonly wholeBranch = input(false);
   /** Number of changed files, for the tab label. */
   readonly count = output<number>();
 
@@ -114,7 +116,8 @@ export class RunChangesComponent implements OnDestroy {
     const id = this.runId();
     if (force) this.busy.set(true);
     try {
-      const d = await this.api.get<RunChanges>(`/api/runs/${encodeURIComponent(id)}/changes${force ? '?force=1' : ''}`);
+      const qs = [force ? 'force=1' : '', this.wholeBranch() ? 'base=branch' : ''].filter(Boolean).join('&');
+      const d = await this.api.get<RunChanges>(`/api/runs/${encodeURIComponent(id)}/changes${qs ? '?' + qs : ''}`);
       if (this.runId() !== id) return;
       this.data.set(d);
       this.error.set(null);
@@ -135,7 +138,7 @@ export class RunChangesComponent implements OnDestroy {
   private async fetchDiff(k: string): Promise<void> {
     const [repo, file] = k.split('\u0000');
     try {
-      const r = await this.api.get<{ diff: string }>(`/api/runs/${encodeURIComponent(this.runId())}/diff?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`);
+      const r = await this.api.get<{ diff: string }>(`/api/runs/${encodeURIComponent(this.runId())}/diff?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}${this.wholeBranch() ? '&base=branch' : ''}`);
       if (this.diffs()[k] !== r.diff) this.diffs.set({ ...this.diffs(), [k]: r.diff });
     } catch { this.diffs.set({ ...this.diffs(), [k]: '' }); }
   }
