@@ -502,6 +502,7 @@ export function validate(root) {
     }
     const intake = fac.intake || {};
     if (intake.everyMinutes !== undefined && !(Number.isInteger(intake.everyMinutes) && intake.everyMinutes >= 5 && intake.everyMinutes <= 1440)) err("factory.json", "intake.everyMinutes must be a whole number from 5 to 1440");
+    if (intake.bot != null && !(typeof intake.bot === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(intake.bot))) err("factory.json", "intake.bot must be a bot id (lowercase letters, digits and dashes) or null");
     if (intake.auto === true && !(intake.states || []).length && !(intake.labels || []).length) warn("factory.json", "intake.auto is on, but intake has no states or labels: nothing will be pulled in");
   }
 

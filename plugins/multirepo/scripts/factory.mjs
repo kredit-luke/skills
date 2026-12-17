@@ -307,6 +307,8 @@ export function normalizePolicy(raw) {
       states: strs(r.intake && r.intake.states) ?? [], labels: strs(r.intake && r.intake.labels) ?? [],
       auto: !!(r.intake && r.intake.auto === true), everyMinutes: Math.round(num(r.intake && r.intake.everyMinutes, 30, 5, 1440)),
       unassigned: !!(r.intake && r.intake.unassigned === true),
+      // The dashboard tags intake runs with this bot (engine bots.ts BOT_ID_RE); anything else is none.
+      bot: r.intake && typeof r.intake.bot === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(r.intake.bot) ? r.intake.bot : null,
     },
     requiredChecks: strs(r.requiredChecks) ?? [],
     reviewers: { bots: strs(rev.bots) ?? [], pipeline: rev.pipeline !== false, noUnresolved: rev.noUnresolved !== false },

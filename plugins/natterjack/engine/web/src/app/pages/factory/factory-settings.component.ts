@@ -5,6 +5,7 @@ import type {
   AgentId, FactoryConfig, FactoryConfigState, FactoryGateId, FactoryGateMode, FactoryNoticeEvent, FactoryPreset, FactoryScanner, FactoryStageId, MergeMethod, Severity, SpecCheckId,
 } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
+import { DataService } from '../../core/data.service';
 import { ToastService } from '../../core/toast.service';
 import { PageHeaderComponent } from '../../shared/page-header.component';
 import { GATE_IDS, matchingPreset, numOrNull, pipelineSteps, splitLines, splitList, withPreset } from './factory.util';
@@ -82,6 +83,13 @@ const GATE_HELP: Record<FactoryGateId, string> = {
             <span class="h">Each person's dashboard takes the tickets assigned to them on the tracker.</span>
             <label class="chk"><input type="checkbox" [ngModel]="c.intake.auto" (ngModelChange)="setIntake('auto', $event)" [disabled]="!c.intake.states.length && !c.intake.labels.length" /> Pull them in on its own, every
               <input class="mins" type="number" min="5" max="1440" [ngModel]="c.intake.everyMinutes" (ngModelChange)="setIntake('everyMinutes', +$event)" [disabled]="!c.intake.auto" aria-label="Minutes between pulls" /> minutes, while the dashboard runs</label>
+            <label class="field">Runs show under bot
+              <select [ngModel]="c.intake.bot ?? ''" (ngModelChange)="setIntake('bot', $event || null)">
+                <option value="">None</option>
+                @for (b of intakeBots(); track b.id) { <option [value]="b.id">{{ b.label }}</option> }
+              </select>
+              <span class="h">A tag only: the implement runs it starts show in the bot's channel, without its settings, instructions or memory. On a dashboard without that bot, they aren't tagged.</span>
+            </label>
             <label class="field">Items at once (WIP)
               <input type="number" min="1" max="50" [ngModel]="c.limits.wip" (ngModelChange)="setLimit('wip', $event)" />
             </label>
@@ -332,8 +340,15 @@ const GATE_HELP: Record<FactoryGateId, string> = {
 export class FactorySettingsComponent implements OnInit {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ToastService);
+  private readonly data = inject(DataService);
 
   readonly state = signal<FactoryConfigState | null>(null);
+  /** The bots intake runs can show under; the saved one too when this dashboard doesn't have it. */
+  readonly intakeBots = computed(() => {
+    const list = (this.data.bots() || []).map((b) => ({ id: b.id, label: b.source === 'personal' ? `${b.name} (only yours)` : b.name }));
+    const saved = this.draft()?.intake.bot;
+    return saved && !list.some((b) => b.id === saved) ? [...list, { id: saved, label: `${saved} (not found here)` }] : list;
+  });
   readonly draft = signal<FactoryConfig | null>(null);
   readonly loadErr = signal<string | null>(null);
   readonly saveErr = signal<string | null>(null);
@@ -368,7 +383,10 @@ export class FactorySettingsComponent implements OnInit {
     return (this.state()?.suggestedScanners || []).filter((s) => !have.has(s.command));
   });
 
-  ngOnInit(): void { this.load(); }
+  ngOnInit(): void {
+    this.load();
+    if (this.data.bots() === null) void this.data.loadBots();
+  }
 
   async load(): Promise<void> {
     try {
@@ -400,7 +418,7 @@ export class FactorySettingsComponent implements OnInit {
 
   set(key: 'enabled' | 'mode', v: any): void { this.edit((c) => { (c as any)[key] = v; }); }
   setList(key: 'states' | 'labels', text: string): void { this.edit((c) => { c.intake[key] = splitList(text); }); }
-  setIntake(key: 'auto' | 'everyMinutes' | 'unassigned', v: boolean | number): void { this.edit((c) => { (c.intake as any)[key] = v; }); }
+  setIntake(key: 'auto' | 'everyMinutes' | 'unassigned' | 'bot', v: boolean | number | string | null): void { this.edit((c) => { (c.intake as any)[key] = v; }); }
   setLimit(key: keyof FactoryConfig['limits'], v: unknown): void {
     this.edit((c) => { if (key === 'wip') c.limits.wip = Math.max(1, Math.round(numOrNull(v) ?? 1)); else c.limits[key] = numOrNull(v); });
   }

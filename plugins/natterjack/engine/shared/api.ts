@@ -1100,8 +1100,10 @@ export interface FactoryConfig {
    * whether the dashboard pulls them in on its own every `everyMinutes`, up to the WIP limit. Each
    * person's dashboard takes the ones assigned to them on the tracker; `unassigned`: unassigned ones
    * too, each claimed (assigned to them) before it starts, so two dashboards never take the same one.
+   * `bot`: the implement runs it starts show in this bot's channel. A tag only: the bot's settings,
+   * instructions and memory don't apply; a dashboard without that bot starts them untagged.
    */
-  intake: { states: string[]; labels: string[]; auto: boolean; everyMinutes: number; unassigned: boolean };
+  intake: { states: string[]; labels: string[]; auto: boolean; everyMinutes: number; unassigned: boolean; bot: string | null };
   limits: {
     /** Items in flight at once. */
     wip: number;

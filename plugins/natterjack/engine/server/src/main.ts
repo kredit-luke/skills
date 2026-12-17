@@ -566,7 +566,7 @@ async function pullIntake(max = Infinity, trigger = "factory"): Promise<{ starte
         if (!claim.ok) { skipped.push(`${c.ticket} (${claim.why || "not claimed"})`); notePulled(c.ticket); continue; }
       }
       try {
-        const run = launchRun({ presetId: deck.config().issues.implementPreset, args: { ticket: c.ticket }, options: { auto: cfg.mode === "autonomous" } }, trigger);
+        const run = launchRun({ presetId: deck.config().issues.implementPreset, args: { ticket: c.ticket }, options: { auto: cfg.mode === "autonomous" } }, trigger, { tagBotId: cfg.intake.bot || undefined });
         notePulled(c.ticket);
         started.push({ ticket: c.ticket, runId: run.id });
       } catch (e) {
@@ -1446,12 +1446,19 @@ function cancelRun(id: string): void {
 
 /** Validate a launch request and start the run. Throws with a user-facing message. */
 /** `addDirs`: more folders the run may read and write (the dashboard's own launches, never a request's). */
-function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: string[] } = {}): RunMeta {
+/** `tagBotId`: show the run in this bot's channel, and nothing more (its settings, instructions and memory don't apply). */
+function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: string[]; tagBotId?: string } = {}): RunMeta {
   // As a bot: its settings fill in what the launch leaves out (a routine's own model or effort still wins).
   const found = body.botId ? bots.get(String(body.botId)) : null;
   if (body.botId && !found) throw httpError(400, `Unknown bot ${body.botId}`);
   if (found?.problem) throw httpError(400, `The bot ${found.bot.name} can't run: ${found.problem}`);
   const bot = found?.bot || null;
+  // Only tagged: a bot missing here (another person's, or removed) leaves the run untagged.
+  let tagId: string | undefined;
+  if (!bot && extra.tagBotId) {
+    if (bots.get(extra.tagBotId)) tagId = extra.tagBotId;
+    else console.warn(`Factory intake: no bot ${extra.tagBotId} on this dashboard; the run isn't tagged.`);
+  }
   if (bot) {
     const given = (v: unknown) => v !== undefined && v !== null && v !== "";
     const fill: Partial<LaunchRequest> = { agent: bot.agent, model: bot.model, effort: bot.effort, workspace: bot.workspace, permissionMode: bot.permissionMode };
@@ -1529,7 +1536,7 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
     attachments: attachmentIds,
     agent: agentId,
     autonomous,
-    botId: bot?.id,
+    botId: bot?.id ?? tagId,
     // Started by a schedule or a bot's Jira trigger, not a person: a <<ROUTINE>> block is only proposed.
     automatic: trigger.startsWith("routine:") || trigger.startsWith("jira:"),
   });
