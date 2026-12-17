@@ -382,10 +382,21 @@ export class Bots {
  * routine, a watch or the dashboard started only proposes it (Create on the run page), so a bot
  * can't keep adding schedules of its own unseen.
  */
-export function autoCreatesRoutine(meta: Pick<RunMeta, "botId" | "routineProposal" | "turnAutomatic" | "autonomous" | "turnStartedAt">): boolean {
+export function autoCreatesRoutine(meta: Pick<RunMeta, "botId" | "botTagOnly" | "routineProposal" | "turnAutomatic" | "autonomous" | "turnStartedAt">): boolean {
   const p = meta.routineProposal;
-  if (!meta.botId || !p || p.error || p.routineId || meta.turnAutomatic || meta.autonomous) return false;
+  // A run only tagged with a bot (factory intake) isn't the bot's: its routine is only proposed.
+  if (!meta.botId || meta.botTagOnly || !p || p.error || p.routineId || meta.turnAutomatic || meta.autonomous) return false;
   return !meta.turnStartedAt || Date.parse(p.proposedAt) >= Date.parse(meta.turnStartedAt);
+}
+
+/**
+ * factory.json intake.bot as a run's tag: the id when this dashboard has that bot (`has`), else
+ * no tag and the warning to log. A tag only sets RunMeta.botId and botTagOnly, nothing else.
+ */
+export function botTag(id: string | null | undefined, has: (id: string) => boolean): { botId: string | undefined; warning: string | null } {
+  if (!id) return { botId: undefined, warning: null };
+  if (has(id)) return { botId: id, warning: null };
+  return { botId: undefined, warning: `Factory intake: no bot ${id} on this dashboard; the run isn't tagged.` };
 }
 
 /**

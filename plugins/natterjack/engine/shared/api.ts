@@ -164,6 +164,11 @@ export interface RunMeta {
   /** Started as a bot (Bot.id): its instructions and memory are in every turn, and the Runs page lists it in the bot's channel. */
   botId?: string;
   /**
+   * `botId` is only a tag (factory.json intake.bot): the run shows in the bot's channel, but it
+   * didn't get the bot's settings, instructions or memory, and a routine it proposes isn't the bot's.
+   */
+  botTagOnly?: boolean;
+  /**
    * The latest turn wasn't started by a person: a routine, a watch's wake-up, or the dashboard's
    * answer to an autonomous run. A bot creates routines on its own only from a person's turn.
    */

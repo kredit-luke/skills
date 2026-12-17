@@ -138,6 +138,8 @@ export interface StartSpec {
   autonomous?: boolean;
   /** Run as this bot (checked by the caller; its prompt and memory folder come in extraPrompt/addDirs). */
   botId?: string;
+  /** `botId` is only a tag (RunMeta.botTagOnly). */
+  botTagOnly?: boolean;
   /** Not started by a person (a routine): RunMeta.turnAutomatic for the first turn. */
   automatic?: boolean;
 }
@@ -335,6 +337,7 @@ export class RunManager {
       agent: agentOf(spec.agent).id,
       ...(spec.autonomous ? { autonomous: true } : {}),
       ...(spec.botId ? { botId: spec.botId } : {}),
+      ...(spec.botId && spec.botTagOnly ? { botTagOnly: true } : {}),
       ...(spec.automatic ? { turnAutomatic: true } : {}),
       status: "running",
       startedAt: new Date().toISOString(),
@@ -1599,7 +1602,8 @@ export function applyRoutineBlock(meta: RunMeta, text: string, now = new Date())
     try {
       // A bot's run: the routine is one of its schedules (whatever the block says), and the bot's own
       // workspace, model and effort apply when it fires, so a later change to the bot reaches it.
-      const bot = meta.botId || undefined;
+      // Only tagged with a bot (factory intake): the routine is an ordinary one, from the run's own settings.
+      const bot = (!meta.botTagOnly && meta.botId) || undefined;
       const { id: _id, enabled: _on, ...routine } = checkRoutine({
         ...d,
         id: "proposal",

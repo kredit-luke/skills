@@ -42,7 +42,7 @@ import { IMPLEMENT_PROMPT, REPLYABLE, RunManager, TERMINAL_QUIET_MS, httpError, 
 import { claudeDir, findSession, forkSession, isInside, listSessions as listTerminalSessions, suggestFolders, type SessionInfo } from "./sessions.ts";
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
-import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, builderPrompt, iconPrompt, sharePrompt, svgFromAnswer } from "./bots.ts";
+import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, botTag, builderPrompt, iconPrompt, sharePrompt, svgFromAnswer } from "./bots.ts";
 import { JiraTriggers } from "./bot-triggers.ts";
 import { TRANSCRIBE_MAX_BYTES, WHISPER_MODELS, Whisper, pickModel, whisperInstallCommand, whisperPrompt } from "./whisper.ts";
 import { hardware } from "./hardware.ts";
@@ -1454,11 +1454,10 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
   if (found?.problem) throw httpError(400, `The bot ${found.bot.name} can't run: ${found.problem}`);
   const bot = found?.bot || null;
   // Only tagged: a bot missing here (another person's, or removed) leaves the run untagged.
-  let tagId: string | undefined;
-  if (!bot && extra.tagBotId) {
-    if (bots.get(extra.tagBotId)) tagId = extra.tagBotId;
-    else console.warn(`Factory intake: no bot ${extra.tagBotId} on this dashboard; the run isn't tagged.`);
-  }
+  // `bot` stays null for a tag, so none of the bot's settings, prompt or memory below apply.
+  const tag = bot ? { botId: undefined, warning: null } : botTag(extra.tagBotId, (id) => !!bots.get(id));
+  if (tag.warning) console.warn(tag.warning);
+  const tagId = tag.botId;
   if (bot) {
     const given = (v: unknown) => v !== undefined && v !== null && v !== "";
     const fill: Partial<LaunchRequest> = { agent: bot.agent, model: bot.model, effort: bot.effort, workspace: bot.workspace, permissionMode: bot.permissionMode };
@@ -1537,6 +1536,7 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
     agent: agentId,
     autonomous,
     botId: bot?.id ?? tagId,
+    botTagOnly: !bot && !!tagId,
     // Started by a schedule or a bot's Jira trigger, not a person: a <<ROUTINE>> block is only proposed.
     automatic: trigger.startsWith("routine:") || trigger.startsWith("jira:"),
   });
