@@ -1,9 +1,11 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, effect, inject, input, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import type { RunMdFile } from '../../../../shared/api';
 import { ApiService } from '../core/api.service';
 import { MdPipe } from '../core/md.pipe';
 import { TrustedHtmlPipe } from '../core/trusted-html.pipe';
 import { vscodeUrl } from '../core/util';
+import { otherFiles, othersLabel, sameName } from './md-file-switch';
 
 /** What to open: a markdown file a run named, or a Factory ticket's plan. */
 export type MdFileSource = { kind: 'run'; runId: string; path: string } | { kind: 'factory'; ticket: string };
@@ -22,6 +24,14 @@ export type MdFileSource = { kind: 'run'; runId: string; path: string } | { kind
         </div>
         <div class="bar">
           @if (file(); as f) { <span class="mono path" [title]="f.path">{{ f.path }}</span> }
+          @if (others().length) {
+            <label class="others">{{ othersLabel(others().length) }}
+              <select (change)="openOther($event)" aria-label="Open another file with this name">
+                <option value="" selected>Open one…</option>
+                @for (p of others(); track p) { <option [value]="p">{{ p }}</option> }
+              </select>
+            </label>
+          }
           <span class="acts">
             @if (file(); as f) {
               <span class="seg" role="group" aria-label="Show the file as">
@@ -53,6 +63,8 @@ export type MdFileSource = { kind: 'run'; runId: string; path: string } | { kind
     .x { margin: 10px 12px 0 0; }
     .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 1.2rem 10px; border-bottom: 1px solid var(--line-soft); }
     .path { font-size: 11.5px; color: var(--ink-faint); overflow-wrap: anywhere; min-width: 0; flex: 1 1 260px; }
+    .others { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-faint); }
+    .others select { font-size: 11.5px; max-width: 280px; }
     .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
     .acts .seg { padding: 2px; }
     .acts .seg button { padding: 2px 10px; font-size: 11.5px; }
@@ -66,13 +78,18 @@ export class MdFileViewerComponent {
   private readonly api = inject(ApiService);
   readonly source = input.required<MdFileSource>();
   readonly closed = output<void>();
-  readonly file = signal<{ path: string; text: string } | null>(null);
+  readonly file = signal<RunMdFile | null>(null);
+  /** Every file that matched the name the run used (sameName): the viewer switches between them. */
+  private readonly group = signal<string[]>([]);
+  readonly others = computed(() => { const f = this.file(); return f ? otherFiles(this.group(), f.path) : []; });
   readonly error = signal<string | null>(null);
   readonly raw = signal(false);
   readonly title = signal('');
   private readonly card = viewChild<ElementRef<HTMLElement>>('card');
   /** What had focus when the viewer opened (the path or button that opened it): focus goes back there on close. */
   private readonly opener = document.activeElement as HTMLElement | null;
+  /** Counts loads, so only the latest one's answer shows. */
+  private loads = 0;
 
   constructor() {
     effect(() => { void this.load(this.source()); });
@@ -84,7 +101,7 @@ export class MdFileViewerComponent {
   trap(e: Event): void {
     const card = this.card()?.nativeElement;
     if (!card) return;
-    const items = [...card.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    const items = [...card.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), select, [tabindex]:not([tabindex="-1"])')]
       .filter((el) => el.offsetParent !== null);
     if (!items.length) { e.preventDefault(); return; }
     const first = items[0], last = items[items.length - 1], back = (e as KeyboardEvent).shiftKey;
@@ -93,19 +110,37 @@ export class MdFileViewerComponent {
     else if (!back && at === last) { e.preventDefault(); first.focus(); }
   }
 
-  private async load(s: MdFileSource): Promise<void> {
+  /** `other`: one of the files that share the name, by its absolute path (the group stays as it was). */
+  private async load(s: MdFileSource, other?: string): Promise<void> {
+    const n = ++this.loads;
     this.file.set(null); this.error.set(null); this.raw.set(false);
-    this.title.set(s.kind === 'factory' ? `${s.ticket}'s plan` : s.path.split(/[\\/]/).pop() || s.path);
+    if (!other) {
+      this.group.set([]);
+      this.title.set(s.kind === 'factory' ? `${s.ticket}'s plan` : s.path.split(/[\\/]/).pop() || s.path);
+    }
     const url = s.kind === 'factory'
       ? `/api/factory/plan?ticket=${encodeURIComponent(s.ticket)}`
-      : `/api/runs/${encodeURIComponent(s.runId)}/md-file?path=${encodeURIComponent(s.path)}`;
+      : `/api/runs/${encodeURIComponent(s.runId)}/md-file?path=${encodeURIComponent(other ?? s.path)}`;
     try {
-      const f = await this.api.get<{ path: string; text: string }>(url);
-      if (this.source() === s) this.file.set(f);
+      const f = await this.api.get<RunMdFile>(url);
+      if (n !== this.loads) return;
+      if (!other) this.group.set(sameName(f));
+      this.file.set(f);
     } catch (e) {
-      if (this.source() === s) this.error.set(`Couldn't open it: ${(e as Error).message}`);
+      if (n === this.loads) this.error.set(`Couldn't open it: ${(e as Error).message}`);
     }
   }
+
+  /** Open the file picked in "N other files share this name". */
+  openOther(e: Event): void {
+    const select = e.target as HTMLSelectElement;
+    const picked = select.value;
+    select.value = '';
+    const s = this.source();
+    if (picked && s.kind === 'run') void this.load(s, picked);
+  }
+
+  othersLabel(n: number): string { return othersLabel(n); }
 
   vscode(p: string): string { return vscodeUrl(p); }
   hosted(): boolean { return this.api.hosted(); }

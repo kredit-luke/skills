@@ -292,6 +292,22 @@ export function editedPaths(events: readonly RunEvent[]): string[] {
   return [...out];
 }
 
+/** Absolute paths the run read or edited (main session and subagents), the latest use first, each once. */
+export function touchedPaths(events: readonly RunEvent[]): string[] {
+  const out = new Set<string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.type !== "assistant" || !Array.isArray(ev.message?.content)) continue;
+    for (let j = ev.message.content.length - 1; j >= 0; j--) {
+      const b = ev.message.content[j];
+      if (b?.type !== "tool_use" || (b.name !== "Read" && !EDIT_TOOLS.has(b.name))) continue;
+      const p = b.input?.file_path || b.input?.notebook_path;
+      if (typeof p === "string" && path.isAbsolute(p)) out.add(p);
+    }
+  }
+  return [...out];
+}
+
 /** The workspace's repos: the folder itself if it's a repo, plus any direct child that is. */
 export function listRepos(cwd: string): string[] {
   const out: string[] = [];

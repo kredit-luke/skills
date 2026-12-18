@@ -87,7 +87,7 @@ import { McpLogin, PTY_SIGN_IN } from "./mcp-login.ts";
 import { Search } from "./search.ts";
 import { askClaude, claudeAuth, claudeAuthCached, claudeEnv } from "./claude.ts";
 import { infrastructure } from "./infrastructure.ts";
-import { RunChanges } from "./run-changes.ts";
+import { RunChanges, touchedPaths } from "./run-changes.ts";
 import type { RunWorktree } from "./run-changes.ts";
 import { Attachments, CHANGE_MAP_RE, MAX_ATTACHMENT_BYTES, changeMapHeaders, contentTypeOf, outputHeaders } from "./attachments.ts";
 import { HandoffTokens, MAX_BUNDLE_BYTES, buildBundle, importBundle, remoteKey } from "./handoff.ts";
@@ -2624,13 +2624,22 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     if (runMatch && runMatch[2] === "md-file") {
       const meta = runs.get(runMatch[1]);
       if (!meta) return sendError(res, 404, "Unknown run");
-      // Relative paths: the worktree the run worked in first, then the folder it started in.
+      // Relative paths and bare names: the worktree the run worked in, the folder it started in, its
+      // outputs folder, ~/.claude/plans and the files it read or edited; its own folders win, else the newest.
       // The outputs folder counts only while it's a plain folder (a run could swap in a link).
-      const worktree = runWorktree(meta, runs.events(meta.id));
+      const events = runs.events(meta.id);
+      const worktree = runWorktree(meta, events);
       const outputs = attachments.outputsRoot(meta.id);
+      const plans = path.join(os.homedir(), ".claude", "plans");
+      const finished = !runs.live.has(meta.id) && meta.status !== "running" && meta.status !== "waiting";
+      // "Cleaned up" only when nothing is there at all: a link swapped in its place is not that.
+      const outputsGone = !outputs && (() => { try { fs.lstatSync(attachments.outputsDir(meta.id)); return false; } catch (e: any) { return e?.code === "ENOENT"; } })();
       return sendJson(res, readRunMarkdown(String(q("path") || ""), {
         home: os.homedir(), bases: [...(worktree ? [worktree.path] : []), meta.cwd],
         roots: [...listWorkspaces().map((w) => w.path), ...(outputs ? [outputs] : [])],
+        known: touchedPaths(events),
+        searchDirs: [...(outputs ? [{ path: outputs, label: "this run's outputs folder", deep: true }] : []), { path: plans, label: "~/.claude/plans" }],
+        outputsCleaned: finished && outputsGone,
       }));
     }
     if (runMatch && runMatch[2] === "diff") {
