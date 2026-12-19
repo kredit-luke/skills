@@ -81,7 +81,9 @@ export class MdFileViewerComponent {
   readonly file = signal<RunMdFile | null>(null);
   /** Every file that matched the name the run used (sameName): the viewer switches between them. */
   private readonly group = signal<string[]>([]);
-  readonly others = computed(() => { const f = this.file(); return f ? otherFiles(this.group(), f.path) : []; });
+  /** The file shown or being switched to: the picker stays while it loads, and after a switch that failed. */
+  private readonly shown = signal('');
+  readonly others = computed(() => otherFiles(this.group(), this.shown()));
   readonly error = signal<string | null>(null);
   readonly raw = signal(false);
   readonly title = signal('');
@@ -118,13 +120,14 @@ export class MdFileViewerComponent {
       this.group.set([]);
       this.title.set(s.kind === 'factory' ? `${s.ticket}'s plan` : s.path.split(/[\\/]/).pop() || s.path);
     }
+    this.shown.set(other ?? '');
     const url = s.kind === 'factory'
       ? `/api/factory/plan?ticket=${encodeURIComponent(s.ticket)}`
       : `/api/runs/${encodeURIComponent(s.runId)}/md-file?path=${encodeURIComponent(other ?? s.path)}`;
     try {
       const f = await this.api.get<RunMdFile>(url);
       if (n !== this.loads) return;
-      if (!other) this.group.set(sameName(f));
+      if (!other) { this.group.set(sameName(f)); this.shown.set(f.path); }
       this.file.set(f);
     } catch (e) {
       if (n === this.loads) this.error.set(`Couldn't open it: ${(e as Error).message}`);

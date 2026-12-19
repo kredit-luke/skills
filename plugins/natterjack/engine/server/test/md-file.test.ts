@@ -125,6 +125,16 @@ test("a name the run's own folder has opens that file, even when a same-named on
   assert.deepEqual(readRunMarkdown("README.md", opts), { path: real(path.join(ws, "README.md")), text: "the run's", others: [real(path.join(outputs, "README.md"))] });
 });
 
+test("the run's own folder picks the file that opens; the others stay newest first", () => {
+  const { ws, other, outputs, opts } = setup();
+  write(path.join(ws, "PLAN.md"), "worktree's", Date.parse("2026-12-01") / 1000);
+  write(path.join(other, "PLAN.md"), "start folder's", Date.parse("2026-12-02") / 1000);
+  write(path.join(outputs, "PLAN.md"), "outputs'", Date.parse("2026-12-03") / 1000);
+  assert.deepEqual(readRunMarkdown("PLAN.md", { ...opts, bases: [ws, other] }), {
+    path: real(path.join(ws, "PLAN.md")), text: "worktree's", others: [real(path.join(outputs, "PLAN.md")), real(path.join(other, "PLAN.md"))],
+  });
+});
+
 test("touched files outside the roots, UNC and drive-relative paths, and non-markdown files are refused; UNC paths are never touched", (t) => {
   const { ws, elsewhere, outputs, opts } = setup();
   write(path.join(elsewhere, "secret.md"), "not ours");

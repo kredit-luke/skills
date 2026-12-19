@@ -83,6 +83,8 @@ export function readRunMarkdown(raw: string, opts: {
   };
 
   const expanded = given.replace(/^~(?=$|[\\/])/, opts.home);
+  // \\host\share isn't absolute off Windows: refuse it here, the same on every platform.
+  if (/^[\\/]{2}/.test(expanded)) throw bad(403, OUTSIDE);
   if (path.isAbsolute(expanded)) {
     const f = check(expanded);
     if ("status" in f) throw bad(f.status, f.message);
@@ -119,10 +121,12 @@ export function readRunMarkdown(raw: string, opts: {
     if (!found.has(key)) found.set(key, f);
     if (i < opts.bases.length && !baseRank.has(key)) baseRank.set(key, i);
   }
-  // A file the run's worktree or start folder has opens first, as before (worktree first); otherwise the newest.
+  // A file the run's worktree or start folder has opens, as before (worktree first); otherwise the newest.
+  // The others stay newest first.
   const rank = (f: Found) => baseRank.get(fold(f.path)) ?? opts.bases.length;
-  const all = [...found.values()].sort((a, b) => rank(a) - rank(b) || b.st.mtimeMs - a.st.mtimeMs);
-  if (all.length) return read(all[0], all.slice(1).map((f) => f.path));
+  const all = [...found.values()].sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
+  const open = all.reduce<Found | null>((best, f) => (!best || rank(f) < rank(best) ? f : best), null);
+  if (open) return read(open, all.filter((f) => f !== open).map((f) => f.path));
   if (refused) throw bad(refused.status, refused.message);
   const places = [
     ...(opts.bases.length > 1 ? ["the run's worktree and the folder it started in"] : opts.bases.length ? ["the folder the run started in"] : []),
