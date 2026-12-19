@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { RunChanges, editedPaths, listRepos } from "../src/run-changes.ts";
+import { RunChanges, editedPaths, listRepos, touchedPaths } from "../src/run-changes.ts";
 
 const g = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
 function repo(dir: string) {
@@ -128,6 +128,16 @@ test("editedPaths picks absolute paths from edit tools in any thread", () => {
     { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/w/API/x.cs" } }, { type: "tool_use", name: "Edit", input: { file_path: "relative.cs" } }] } },
   ];
   assert.deepEqual(editedPaths(ev as any), ["/w/API/n.ipynb"]);
+});
+
+test("touchedPaths picks absolute paths the run read or edited in any thread, newest first, each once", () => {
+  const ev = [
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/w/docs/plan.md" } }, { type: "tool_use", name: "Write", input: { file_path: "/w/out/report.md" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } },
+    { type: "assistant", parent_tool_use_id: "toolu_1", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "/w/sub/notes.md" } }, { type: "tool_use", name: "NotebookEdit", input: { notebook_path: "/w/n.ipynb" } }] } },
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "relative.md" } }, { type: "tool_use", name: "Bash", input: { command: "cat /w/x.md" } }, { type: "tool_use", name: "Read", input: { file_path: "/w/docs/plan.md" } }] } },
+  ];
+  assert.deepEqual(touchedPaths(ev as any), ["/w/docs/plan.md", "/w/n.ipynb", "/w/sub/notes.md", "/w/out/report.md"]);
 });
 
 test("statuses and line counts come from one diff: renames, deletions, binaries, a branch read from a worktree's HEAD", async () => {

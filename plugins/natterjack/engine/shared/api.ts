@@ -651,8 +651,10 @@ export interface ImportRunJob {
  * (so edits already there don't show); 'branch' = no snapshot (a worktree the run created,
  * or an older run), compared with where the branch left main.
  * GET /api/runs/:id/diff?repo=<scope.path>&file=<file> → { diff } (unified diff text)
- * GET /api/runs/:id/md-file?path=<path> → { path, text }: a markdown file the run named (~/…, absolute,
- *   or relative to the run's folder), from ~/.claude/plans, this workspace and its worktrees, or the run's outputs only.
+ * GET /api/runs/:id/md-file?path=<path> → RunMdFile: a markdown file the run named, from ~/.claude/plans,
+ *   this workspace and its worktrees, or the run's outputs only. ~/… and absolute paths open that file; a
+ *   relative path or bare name is looked for in the run's worktree and start folder, its outputs folder,
+ *   ~/.claude/plans and the files it read or edited; the worktree or start folder wins, else the newest match.
  */
 export interface RunChangedFile { file: string; status: string; adds: number | null; dels: number | null }
 export interface RunChangeScope {
@@ -662,6 +664,13 @@ export interface RunChangeScope {
   files: RunChangedFile[];
 }
 export interface RunChanges { scopes: RunChangeScope[]; hasBaseline: boolean; computedAt: string }
+/** GET /api/runs/:id/md-file (above). Also what /api/factory/plan answers, without `others`. */
+export interface RunMdFile {
+  path: string;
+  text: string;
+  /** The other files that matched a relative path or bare name, newest first (absolute paths: open one by its path). */
+  others?: string[];
+}
 /** GET /api/runs/:id/continuation → { events, lastActivityAt }  (what happened in the terminal after hand-off / after the headless turns) */
 export interface Continuation { events: RunEvent[]; lastActivityAt: string | null }
 
