@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiffFile, DiffLine, ReviewThread, ReviewThreadComment } from '../../../../../shared/api';
-import { cleanBody, lineLabel, placeThreads, rowKey, threadsForDiff, toggleAction, withReply, withState } from './review-threads.util';
+import { cleanBody, lineLabel, placeThreads, rowKey, threadsForDiff, threadsWaiting, toggleAction, withReply, withState } from './review-threads.util';
 
 const L = (t: DiffLine['t'], old: number | null, nw: number | null, text = ''): DiffLine => ({ t, text, old, new: nw });
 // src/a.ts: line 10 is context on both sides, old 11 was deleted, new 11 was added, then context 12/12.
@@ -149,5 +149,19 @@ describe('threadsForDiff', () => {
     expect(threadsForDiff(null, t('abc'))).toEqual([]);
     expect(threadsForDiff({ sha: 'abc' }, null)).toEqual([]);
     expect(threadsForDiff({ sha: 'abc' }, t(null)).length).toBe(1);
+  });
+});
+
+describe('threadsWaiting', () => {
+  const t = (head: string | null) => ({ open: true, head, threads: [thread(), thread({ id: 'T2' })] });
+  it('counts the threads hidden for being read at another commit', () => {
+    expect(threadsWaiting({ sha: 'old' }, t('new'))).toBe(2);
+  });
+
+  it('is 0 when they match, have no head, or either is missing', () => {
+    expect(threadsWaiting({ sha: 'abc' }, t('abc'))).toBe(0);
+    expect(threadsWaiting({ sha: 'abc' }, t(null))).toBe(0);
+    expect(threadsWaiting(null, t('abc'))).toBe(0);
+    expect(threadsWaiting({ sha: 'abc' }, null)).toBe(0);
   });
 });

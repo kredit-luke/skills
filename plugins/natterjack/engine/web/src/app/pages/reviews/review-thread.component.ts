@@ -134,7 +134,9 @@ export class ReviewThreadComponent {
     } catch (e) {
       this.local.update((t) => ({ ...t, comments: t.comments.filter((x) => x.id !== tempId) }));
       if (!this.text()) this.text.set(body);
-      this.err.set(`Couldn't reply: ${(e as Error).message}`);
+      // A timeout can fail here after GitHub added the reply: the page reads the thread again, so it shows if it went through.
+      this.err.set(`Couldn't confirm the reply: ${(e as Error).message}. If it appears in the thread in a moment, it was posted; don't send it again.`);
+      this.changed.emit();
     } finally { this.sending.set(false); }
   }
 

@@ -10,7 +10,7 @@ import { OpenInMenuComponent } from './open-in-menu.component';
 import { ReviewThreadComponent } from './review-thread.component';
 import { type OpenInTarget, localLine, locateQuery, menuItems, oldSideLine } from './open-in.util';
 import { type DraftComment, type HunkGroup, draftsKey, groupHunks, hunkLabel, lineKey, noHunkLabel, progressKey } from './review-guide.util';
-import { lineLabel, placeThreads, rowKey, threadsForDiff } from './review-threads.util';
+import { lineLabel, placeThreads, rowKey, threadsForDiff, threadsWaiting } from './review-threads.util';
 
 /** How often an open guided review checks whether the PR has new commits. */
 const REFRESH_MS = 30_000;
@@ -160,6 +160,7 @@ type Chapter = typeof CHAPTERS[number];
         @else {
           @if (diff()!.truncated) { <div class="warn-note">This diff is too big to show all of it here. Open it on GitHub for the rest.</div> }
           @if (threadsErr()) { <div class="warn-note">Couldn't read the PR's comment threads: {{ threadsErr() }}</div> }
+          @if (threadsWaiting()) { <div class="warn-note">The PR has new commits: its {{ threadsWaiting() }} comment thread(s) show once the new diff loads.</div> }
           @if (placed().elsewhere.length) {
             <details class="grp panel elsewhere">
               <summary><b>Outdated and file comments</b> <span class="faint">({{ placed().elsewhere.length }})</span></summary>
@@ -366,7 +367,9 @@ export class ReviewGuideComponent {
   readonly threadsErr = signal<string | null>(null);
   /** Each thread on its diff row, or in the list above the diff. */
   readonly placed = computed(() => placeThreads(this.diff()?.files || [], threadsForDiff(this.diff(), this.threads())));
-  /** Each thread read gets a number; only the newest one started may show (reads overlap: timer, own writes). */
+  /** Threads hidden because they're for a newer commit than the diff on screen. */
+  readonly threadsWaiting = computed(() => threadsWaiting(this.diff(), this.threads()));
+  /** Each thread read gets a number;only the newest one started may show (reads overlap: timer, own writes). */
   private threadsSeq = 0;
   lineLabel = lineLabel;
   readonly doneCount = computed(() => CHAPTERS.filter((c) => this.done()[c]).length);
@@ -444,7 +447,8 @@ export class ReviewGuideComponent {
       if (!current()) return;
       this.threads.set(t); this.threadsErr.set(null);
       const shown = this.diff()?.sha;
-      if (!fromLoad && t.head && shown && t.head !== shown) void this.checkHead();
+      // Not after a failed diff read: the note says what's going on, and reloading on every read would loop.
+      if (!fromLoad && t.head && shown && t.head !== shown && !this.diffErr()) void this.checkHead();
     } catch (e) { if (current()) this.threadsErr.set((e as Error).message); }
   }
 

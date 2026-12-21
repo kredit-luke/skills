@@ -233,10 +233,11 @@ const thread = (over: Record<string, any> = {}) => ({
 });
 
 /** A fake gh for the thread reads and writes: answers GraphQL by its query text, and records every call. */
-function fakeThreadsGh(opts: { state?: string; pages?: any[][]; commentPages?: Record<string, any[][]>; owner?: any; post?: (body: any) => any } = {}) {
+function fakeThreadsGh(opts: { state?: string; heads?: string[]; pages?: any[][]; commentPages?: Record<string, any[][]>; owner?: any; post?: (body: any) => any } = {}) {
   const calls: string[][] = [];
   const posts: { args: string[]; input: any }[] = [];
   const pages = opts.pages || [[thread()]];
+  let pageCalls = 0;
   const field = (args: string[], name: string) => { const a = args.find((x) => x.startsWith(`${name}=`)); return a == null ? undefined : a.slice(name.length + 1); };
   const gh = async (args: string[]) => {
     calls.push(args);
@@ -246,7 +247,9 @@ function fakeThreadsGh(opts: { state?: string; pages?: any[][]; commentPages?: R
     if (query.includes("reviewThreads(")) {
       const after = field(args, "after");
       const i = after ? Number(after.replace("tc", "")) : 0;
-      return { data: { repository: { pullRequest: { state: opts.state || "OPEN", headRefOid: "abc123", reviewThreads: {
+      const n = pageCalls++;
+      const headRefOid = opts.heads ? opts.heads[Math.min(n, opts.heads.length - 1)] : "abc123";
+      return { data: { repository: { pullRequest: { state: opts.state || "OPEN", headRefOid, reviewThreads: {
         pageInfo: { hasNextPage: i + 1 < pages.length, endCursor: i + 1 < pages.length ? `tc${i + 1}` : null }, nodes: pages[i] } } } } };
     }
     if (query.includes("node(id:$id){... on PullRequestReviewThread{comments(")) {
@@ -316,7 +319,18 @@ test("threads: pages through threads, and through a thread's comments past the f
   assert.match(q(f.calls[0]), /reviewThreads\(first:25,/);
   assert.match(q(f.calls[0]), /comments\(first:20\)/);
   assert.match(q(f.calls.find((c) => c.includes("id=T5"))!), /comments\(first:50,/);
-  assert.equal(f.textCalls.length, 4,"every thread read goes through ghText, whose buffer is large");
+  assert.equal(f.textCalls.length, 4, "every thread read goes through ghText, whose buffer is large");
+});
+
+test("threads: a push between two pages reads again from the start; one that keeps moving is 409", async () => {
+  const two = [[thread({ id: "T1" })], [thread({ id: "T2" })]];
+  const f = fakeThreadsGh({ pages: two, heads: ["old", "new", "new", "new"] });
+  const t = await f.r.threads("acme/api", 1);
+  assert.equal(t.head, "new");
+  assert.deepEqual(t.threads.map((x) => x.id), ["T1", "T2"], "the first read's page is dropped, not kept twice");
+  assert.equal(f.textCalls.length, 4);
+  const g = fakeThreadsGh({ pages: two, heads: ["a", "b", "c", "d"] });
+  await assert.rejects(g.r.threads("acme/api", 1), (e: any) => e.status === 409);
 });
 
 test("threads: a PR that isn't open has none", async () => {

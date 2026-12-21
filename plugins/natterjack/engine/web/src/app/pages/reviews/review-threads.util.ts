@@ -10,6 +10,11 @@ export function threadsForDiff(diff: { sha: string } | null, t: ReviewThreads | 
   return t.head && t.head !== diff.sha ? [] : t.threads;
 }
 
+/** How many threads threadsForDiff hides because they were read at another commit than the diff's (the page says so). */
+export function threadsWaiting(diff: { sha: string } | null, t: ReviewThreads | null): number {
+  return diff && t?.head && t.head !== diff.sha ? t.threads.length : 0;
+}
+
 /** Where the review threads go: on a row of the diff (by rowKey), or in the list above it. */
 export interface PlacedThreads { at: Map<string, ReviewThread[]>; elsewhere: ReviewThread[] }
 

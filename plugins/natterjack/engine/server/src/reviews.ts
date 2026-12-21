@@ -624,6 +624,16 @@ export class Reviews {
    */
   async threads(repo: string, number: number): Promise<ReviewThreads> {
     if (this.deps.codeHost().kind !== "github") throw Object.assign(new Error("Reviews only reads GitHub so far."), { status: 400 });
+    // A push between two pages gives line numbers for two commits: read again from the start (once).
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await this.readThreads(repo, number);
+      if (r) return r;
+    }
+    throw Object.assign(new Error("The PR got new commits while its comments were being read. Try again."), { status: 409 });
+  }
+
+  /** One read of every page of threads; null when a later page was for a different head commit than the first. */
+  private async readThreads(repo: string, number: number): Promise<ReviewThreads | null> {
     const [owner, name] = repo.split("/");
     const threads: ReviewThread[] = [];
     let after: string | null = null;
@@ -634,7 +644,9 @@ export class Reviews {
       const pr = res?.data?.repository?.pullRequest;
       if (!pr) throw Object.assign(new Error("That pull request wasn't found."), { status: 404 });
       if (pr.state !== "OPEN") return { open: false, threads: [] };
-      head ??= pr.headRefOid || null;
+      const h: string | null = pr.headRefOid || null;
+      if (page === 0) head = h;
+      else if (h !== head) return null;
       for (const node of (pr.reviewThreads?.nodes || []).filter(Boolean)) {
         const t = mapThread(node);
         let info = node.comments?.pageInfo;
