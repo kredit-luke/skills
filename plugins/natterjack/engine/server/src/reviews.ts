@@ -73,15 +73,17 @@ export function threadIdParam(v: unknown): string | null {
 }
 
 /**
- * Review threads are read in small pages: bot comments can carry tens of KB of hidden state each,
- * and one gh answer is capped at 4 MB. A page holds THREADS_PER_PAGE threads with their first
+ * Review threads are read in small pages, so one answer stays small even when bot comments carry
+ * tens of KB of hidden state. A page holds THREADS_PER_PAGE threads with their first
  * INLINE_COMMENTS comments; a thread's other comments come COMMENTS_PER_PAGE at a time.
- * At most THREAD_PAGES pages of threads (and of one thread's comments) are read.
+ * At most THREAD_PAGES pages of threads are read.
  */
 const THREADS_PER_PAGE = 25;
 const INLINE_COMMENTS = 20;
 const COMMENTS_PER_PAGE = 50;
 const THREAD_PAGES = 20;
+/** Calls for more comments one read makes at most (each ~1 GraphQL point): past it, long threads show their first comments. */
+const COMMENT_CALLS = 40;
 /** What a reply carries at most (GitHub's own limit is 65536). */
 const REPLY_MAX = 60_000;
 const COMMENT_FIELDS = "id author{login __typename} body createdAt url state";
@@ -638,6 +640,7 @@ export class Reviews {
     const threads: ReviewThread[] = [];
     let after: string | null = null;
     let head: string | null = null;
+    let commentCalls = 0;
     for (let page = 0; page < THREAD_PAGES; page++) {
       const res: any = await this.ghJsonBig(["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`,
         ...(after ? ["-f", `after=${after}`] : [])]);
@@ -650,7 +653,7 @@ export class Reviews {
       for (const node of (pr.reviewThreads?.nodes || []).filter(Boolean)) {
         const t = mapThread(node);
         let info = node.comments?.pageInfo;
-        for (let cp = 0; info?.hasNextPage && info.endCursor && cp < THREAD_PAGES; cp++) {
+        for (; info?.hasNextPage && info.endCursor && commentCalls < COMMENT_CALLS; commentCalls++) {
           const more: any = await this.ghJsonBig(["api", "graphql", "-f", `query=${THREAD_COMMENTS_QUERY}`, "-f", `id=${t.id}`, "-f", `after=${info.endCursor}`]);
           const c = more?.data?.node?.comments;
           t.comments.push(...((c && c.nodes) || []).filter(Boolean).map(mapComment));

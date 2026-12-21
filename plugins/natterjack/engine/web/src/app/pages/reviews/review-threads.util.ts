@@ -83,17 +83,39 @@ export function lineLabel(t: Pick<ReviewThread, 'path' | 'originalLine' | 'origi
   return `${t.path}:${start}${t.originalLine}`;
 }
 
-/** Code (fenced blocks, then inline spans) kept as written; complete HTML comments; image openers. */
-const CLEAN_RE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)|<!--[\s\S]*?-->|!\[([^\]]*)\]\(/g;
+/** What of a comment is shown (GitHub allows 65,536 characters); the rest is on GitHub. */
+export const BODY_SHOWN = 20_000;
 
 /**
  * A comment's markdown made safe to render: complete HTML comments go (bots hide state in big
  * ones), and images become plain links, so a comment can't make the page fetch from somewhere.
- * Code is left as written, and a lone `<!--` stays (the renderer shows it as text).
+ * Code (fences, inline spans) is left as written, and a lone `<!--` stays (shown as text).
+ * One pass, linear in the length: bodies are written by anyone who can comment on the PR, and a
+ * crafted one mustn't hang the page. Past BODY_SHOWN characters it's cut, with a note.
  */
 export function cleanBody(body: string): string {
-  return String(body || '')
-    .replace(CLEAN_RE, (_m, code: string | undefined, alt: string | undefined) =>
-      code ?? (alt !== undefined ? `[${alt || 'image'}](` : ''))
-    .trim();
+  const full = String(body || '');
+  const s = full.length > BODY_SHOWN ? full.slice(0, BODY_SHOWN) : full;
+  let out = '', i = 0, closes = true;
+  while (i < s.length) {
+    const fence = s.startsWith('```', i) ? '```' : s.startsWith('~~~', i) ? '~~~' : null;
+    if (fence) {
+      const e = s.indexOf(fence, i + 3);
+      const end = e < 0 ? s.length : e + 3;
+      out += s.slice(i, end); i = end; continue;
+    }
+    if (s[i] === '`') {
+      const e = s.indexOf('`', i + 1), nl = s.indexOf('\n', i + 1);
+      if (e > 0 && (nl < 0 || e < nl)) { out += s.slice(i, e + 1); i = e + 1; continue; }
+    } else if (closes && s.startsWith('<!--', i)) {
+      const e = s.indexOf('-->', i + 4);
+      if (e >= 0) { i = e + 3; continue; }
+      closes = false; // no "-->" after here: no later "<!--" closes either
+    } else if (s[i] === '!' && s[i + 1] === '[') {
+      out += s[i + 2] === ']' ? '[image' : '['; i += 2; continue;
+    }
+    out += s[i]; i++;
+  }
+  out = out.trim();
+  return s === full ? out : `${out}\n\n(Cut at ${BODY_SHOWN.toLocaleString('en-US')} characters: the rest is on GitHub.)`;
 }

@@ -322,6 +322,17 @@ test("threads: pages through threads, and through a thread's comments past the f
   assert.equal(f.textCalls.length, 4, "every thread read goes through ghText, whose buffer is large");
 });
 
+test("threads: a read makes at most 40 calls for more comments; later threads still come", async () => {
+  const many = (id: string) => thread({ id, comments: { pageInfo: { hasNextPage: true, endCursor: "cc0" }, nodes: [comment({ id: `${id}-0` })] } });
+  const pages = Array.from({ length: 60 }, (_, i) => [comment({ id: `p${i}` })]);
+  const f = fakeThreadsGh({ pages: [[many("T1")], [many("T2")]], commentPages: { T1: pages, T2: pages } });
+  const t = await f.r.threads("acme/api", 1);
+  assert.deepEqual(t.threads.map((x) => x.id), ["T1", "T2"], "the second page of threads is still read");
+  assert.equal(f.textCalls.length, 2 + 40);
+  assert.equal(t.threads[0].comments.length, 41);
+  assert.equal(t.threads[1].comments.length, 1);
+});
+
 test("threads: a push between two pages reads again from the start; one that keeps moving is 409", async () => {
   const two = [[thread({ id: "T1" })], [thread({ id: "T2" })]];
   const f = fakeThreadsGh({ pages: two, heads: ["old", "new", "new", "new"] });

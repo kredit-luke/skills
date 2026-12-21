@@ -371,6 +371,8 @@ export class ReviewGuideComponent {
   readonly threadsWaiting = computed(() => threadsWaiting(this.diff(), this.threads()));
   /** Each thread read gets a number;only the newest one started may show (reads overlap: timer, own writes). */
   private threadsSeq = 0;
+  /** Thread reads still running. */
+  private threadsReading = 0;
   lineLabel = lineLabel;
   readonly doneCount = computed(() => CHAPTERS.filter((c) => this.done()[c]).length);
 
@@ -387,7 +389,8 @@ export class ReviewGuideComponent {
     // New commits (a push, or an agent's change): reload the diff, guide and security review for them.
     const timer = setInterval(() => { void this.checkHead(); }, REFRESH_MS);
     // Threads change without commits (a reply, a resolve on GitHub): read them again now and then.
-    const threadsTimer = setInterval(() => { if (!document.hidden && this.diff()) void this.refreshThreads(); }, THREADS_MS);
+    // A tick while a read is still running (a PR with many threads) is skipped, so reads never pile up.
+    const threadsTimer = setInterval(() => { if (!document.hidden && this.diff() && !this.threadsReading) void this.refreshThreads(); }, THREADS_MS);
     inject(DestroyRef).onDestroy(() => { clearInterval(timer); clearInterval(threadsTimer); if (this.movedTimer) clearTimeout(this.movedTimer); });
   }
 
@@ -442,6 +445,7 @@ export class ReviewGuideComponent {
   private async loadThreads(gen: number, fromLoad: boolean): Promise<void> {
     const seq = ++this.threadsSeq;
     const current = () => gen === this.gen && seq === this.threadsSeq;
+    this.threadsReading++;
     try {
       const t = await this.api.get<ReviewThreads>(`/api/reviews/threads?repo=${encodeURIComponent(this.repo())}&number=${this.number()}`);
       if (!current()) return;
@@ -450,6 +454,7 @@ export class ReviewGuideComponent {
       // Not after a failed diff read: the note says what's going on, and reloading on every read would loop.
       if (!fromLoad && t.head && shown && t.head !== shown && !this.diffErr()) void this.checkHead();
     } catch (e) { if (current()) this.threadsErr.set((e as Error).message); }
+    finally { this.threadsReading--; }
   }
 
   compose(path: string, line: number): void {

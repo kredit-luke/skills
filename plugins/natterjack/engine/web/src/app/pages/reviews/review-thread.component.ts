@@ -23,7 +23,7 @@ import { cleanBody, toggleAction, withReply, withState } from './review-threads.
       <button class="sum" type="button" (click)="open.set(true)" aria-expanded="false">
         <span class="tag good">Resolved</span>
         <span>{{ t.resolvedBy ? 'Resolved by ' + t.resolvedBy : 'Resolved' }} · {{ t.comments.length }} {{ t.comments.length === 1 ? 'comment' : 'comments' }}</span>
-        @if (t.comments[0]; as c) { <span class="faint ex">{{ c.author }}: {{ excerpt(c.body) }}</span> }
+        @if (t.comments[0]; as c) { <span class="faint ex">{{ c.author }}: {{ firstExcerpt() }}</span> }
       </button>
     } @else {
       <div class="thr" [class.resolved]="t.isResolved">
@@ -41,7 +41,7 @@ import { cleanBody, toggleAction, withReply, withState } from './review-threads.
               @else { <span class="faint">{{ c.id.startsWith('local-') ? 'sending…' : ago(c.createdAt) }}</span> }
               @if (t.isOutdated && $first) { <span class="tag amber" title="The code this was written on has changed since">outdated</span> }
             </div>
-            <div class="md tight body" [innerHTML]="clean(c.body) | md | trustedHtml"></div>
+            <div class="md tight body" [innerHTML]="cleaned().get(c.id) | md | trustedHtml"></div>
             @if (c.pending) { <p class="pend">Pending: submit your review on GitHub to publish it.</p> }
           </div>
         }
@@ -112,9 +112,15 @@ export class ReviewThreadComponent {
   readonly err = signal<string | null>(null);
   private seq = 0;
 
-  clean = cleanBody;
+  /** Each comment's body made safe to render, worked out once per change of the thread (not on every redraw). */
+  readonly cleaned = computed(() => new Map(this.local().comments.map((c) => [c.id, cleanBody(c.body)])));
+  /** The first comment, on one line, for a collapsed thread. */
+  readonly firstExcerpt = computed(() => {
+    const first = this.local().comments[0];
+    const s = (first ? this.cleaned().get(first.id) || '' : '').replace(/\s+/g, ' ');
+    return s.length > 120 ? s.slice(0, 117) + '…' : s;
+  });
   ago(at: string): string { return relTime(at); }
-  excerpt(body: string): string { const s = cleanBody(body).replace(/\s+/g, ' '); return s.length > 120 ? s.slice(0, 117) + '…' : s; }
 
   /** Posts the reply; it shows at once and is taken back if GitHub refuses it. */
   async send(): Promise<void> {

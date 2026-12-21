@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DiffFile, DiffLine, ReviewThread, ReviewThreadComment } from '../../../../../shared/api';
-import { cleanBody, lineLabel, placeThreads, rowKey, threadsForDiff, threadsWaiting, toggleAction, withReply, withState } from './review-threads.util';
+import { renderMd } from '../../core/markdown';
+import { BODY_SHOWN, cleanBody, lineLabel, placeThreads, rowKey, threadsForDiff, threadsWaiting, toggleAction, withReply, withState } from './review-threads.util';
 
 const L = (t: DiffLine['t'], old: number | null, nw: number | null, text = ''): DiffLine => ({ t, text, old, new: nw });
 // src/a.ts: line 10 is context on both sides, old 11 was deleted, new 11 was added, then context 12/12.
@@ -163,5 +164,25 @@ describe('threadsWaiting', () => {
     expect(threadsWaiting({ sha: 'abc' }, t(null))).toBe(0);
     expect(threadsWaiting(null, t('abc'))).toBe(0);
     expect(threadsWaiting({ sha: 'abc' }, null)).toBe(0);
+  });
+});
+
+describe('comment bodies written to hang the page', () => {
+  // GitHub allows 65,536 characters; these took seconds each before cleanBody was one linear pass.
+  const crafted = ['<!--'.repeat(16_000), '!['.repeat(32_000), '['.repeat(65_000), '<http://a'.repeat(7_000), '[[x'.repeat(21_000)];
+
+  it('cuts a body past BODY_SHOWN characters and says so', () => {
+    const out = cleanBody('a'.repeat(BODY_SHOWN + 10));
+    expect(out.startsWith('a'.repeat(BODY_SHOWN))).toBe(true);
+    expect(out).toContain('(Cut at 20,000 characters: the rest is on GitHub.)');
+    expect(cleanBody('short')).toBe('short');
+  });
+
+  it('cleans and renders each in well under a second', () => {
+    for (const body of crafted) {
+      const t0 = performance.now();
+      renderMd(cleanBody(body));
+      expect(performance.now() - t0, body.slice(0, 12)).toBeLessThan(1000);
+    }
   });
 });
