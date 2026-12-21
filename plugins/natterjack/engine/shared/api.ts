@@ -1076,6 +1076,36 @@ export interface ReviewSubmit {
 }
 export interface ReviewSubmitted { url: string | null; state: string; comments: number; movedToBody: number }
 
+/**
+ * One comment in a review thread. author: the login ("ghost" for a deleted account; a bot's
+ * without "[bot]"). body: GitHub's markdown, untrusted (render it escaped, never as HTML).
+ * pending: it sits in the person's pending review on GitHub and is only seen once that's submitted.
+ */
+export interface ReviewThreadComment { id: string; author: string; authorIsBot: boolean; body: string; createdAt: string; url: string; pending: boolean }
+/**
+ * A review thread on a PR's diff, as GitHub has it. side: LEFT is the old file, RIGHT the new.
+ * line/startLine: where it is on the current diff (line null: outdated, the code moved on);
+ * originalLine/originalStartLine: where it was written. subject FILE: on the file, not a line.
+ * canResolve/canUnresolve/canReply: what GitHub lets the person do (resolving takes being the
+ * PR's author or having write access).
+ */
+export interface ReviewThread {
+  id: string; path: string; side: 'LEFT' | 'RIGHT';
+  line: number | null; startLine: number | null; originalLine: number | null; originalStartLine: number | null;
+  subject: 'LINE' | 'FILE';
+  isResolved: boolean; isOutdated: boolean;
+  canResolve: boolean; canUnresolve: boolean; canReply: boolean;
+  resolvedBy: string | null;
+  comments: ReviewThreadComment[];
+}
+/** GET /api/reviews/threads?repo=&number=: the PR's review threads, read live as the person. open false: the PR isn't open (no threads). */
+export interface ReviewThreads { open: boolean; threads: ReviewThread[] }
+/** POST /api/reviews/thread/reply { repo, number, threadId, body } answers with the posted ReviewThreadComment. */
+export interface ReviewThreadReply { repo: string; number: number; threadId: string; body: string }
+/** POST /api/reviews/thread/resolve { repo, number, threadId, resolved } answers with the thread's new state. */
+export interface ReviewThreadResolve { repo: string; number: number; threadId: string; resolved: boolean }
+export type ReviewThreadState = Pick<ReviewThread, 'id' | 'isResolved' | 'resolvedBy' | 'canResolve' | 'canUnresolve'>;
+
 // ---------------------------------------------------------------- standup ("My updates")
 
 /** One line on the Standup page. url: where it lives (tracker, code host); runId / meetingId: a run or meeting on this dashboard. */

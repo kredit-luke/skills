@@ -19,7 +19,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type {
-  AgentId, AgentReview, MergeMethod, ReviewDiff, ReviewEvent, ReviewGuide, ReviewList, ReviewPr, ReviewPrDetail, ReviewSubmit, ReviewSubmitted, ReviewSummary, SecurityReview,
+  AgentId, AgentReview, MergeMethod, ReviewDiff, ReviewEvent, ReviewGuide, ReviewList, ReviewPr, ReviewPrDetail, ReviewSubmit, ReviewSubmitted, ReviewSummary,
+  ReviewThread, ReviewThreadComment, ReviewThreads, ReviewThreadState, SecurityReview,
 } from "../../shared/api.ts";
 import { type AgentReviewRun, agentReviewPrompt, lineOnDiff, parseAgentReview, runAgentReview, sourceFor } from "./agent-review.ts";
 import { askClaude } from "./claude.ts";
@@ -64,6 +65,50 @@ export function repoParam(v: unknown): string | null {
 export function numberParam(v: unknown): number | null {
   const n = Number(v);
   return Number.isInteger(n) && n > 0 && n < 1e9 ? n : null;
+}
+
+/** A GitHub node id (a review thread's), or null. */
+export function threadIdParam(v: unknown): string | null {
+  return typeof v === "string" && /^[A-Za-z0-9_=-]{1,200}$/.test(v) ? v : null;
+}
+
+/** Pages of review threads (and of one thread's comments) read at most: 100 a page. */
+const THREAD_PAGES = 10;
+/** What a reply carries at most (GitHub's own limit is 65536). */
+const REPLY_MAX = 60_000;
+const COMMENT_FIELDS = "id author{login __typename} body createdAt url state";
+const THREAD_FIELDS = "id isResolved isOutdated subjectType path diffSide line startLine originalLine originalStartLine viewerCanResolve viewerCanUnresolve viewerCanReply resolvedBy{login}";
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){state reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{${THREAD_FIELDS} comments(first:100){pageInfo{hasNextPage endCursor} nodes{${COMMENT_FIELDS}}}}}}}}`;
+const THREAD_COMMENTS_QUERY = `query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{${COMMENT_FIELDS}}}}}}`;
+const THREAD_OWNER_QUERY = "query($id:ID!){node(id:$id){... on PullRequestReviewThread{pullRequest{number state repository{nameWithOwner}}}}}";
+const STATE_FIELDS = "id isResolved resolvedBy{login} viewerCanResolve viewerCanUnresolve";
+const NO_RESOLVE = "Only the author or someone with write access can resolve this.";
+
+/** A GraphQL review comment as the page shows it. */
+export function mapComment(c: any): ReviewThreadComment {
+  return {
+    id: String(c?.id ?? ""), author: c?.author?.login || "ghost", authorIsBot: c?.author?.__typename === "Bot",
+    body: typeof c?.body === "string" ? c.body : "", createdAt: c?.createdAt || "", url: c?.url || "", pending: c?.state === "PENDING",
+  };
+}
+
+/** A GraphQL review thread as the page shows it (its first page of comments; threads() adds the rest). */
+export function mapThread(t: any): ReviewThread {
+  const num = (v: any) => (Number.isInteger(v) ? v : null);
+  return {
+    id: String(t?.id ?? ""), path: t?.path || "", side: t?.diffSide === "LEFT" ? "LEFT" : "RIGHT",
+    line: num(t?.line), startLine: num(t?.startLine), originalLine: num(t?.originalLine), originalStartLine: num(t?.originalStartLine),
+    subject: t?.subjectType === "FILE" ? "FILE" : "LINE",
+    isResolved: !!t?.isResolved, isOutdated: !!t?.isOutdated,
+    canResolve: !!t?.viewerCanResolve, canUnresolve: !!t?.viewerCanUnresolve, canReply: !!t?.viewerCanReply,
+    resolvedBy: t?.resolvedBy?.login || null,
+    comments: ((t?.comments && t.comments.nodes) || []).filter(Boolean).map(mapComment),
+  };
+}
+
+/** Whether GitHub's answer refused the person for permission (its words vary by token kind). */
+function forbidden(message: string): boolean {
+  return /FORBIDDEN|permission|not accessible|not authorized|must have (push|write|admin)/i.test(message);
 }
 
 export interface ReviewsDeps {
@@ -558,6 +603,89 @@ export class Reviews {
     if (!res || res.merged !== true) throw Object.assign(new Error((res && res.message) || "GitHub didn't merge it."), { status: 409 });
     this.cache = null;
     return { merged: true };
+  }
+
+  /**
+   * The PR's review threads, read live through GraphQL as the person (no cache: threads change
+   * without new commits). A PR that isn't open has none: the Reviews page only shows open ones.
+   */
+  async threads(repo: string, number: number): Promise<ReviewThreads> {
+    if (this.deps.codeHost().kind !== "github") throw Object.assign(new Error("Reviews only reads GitHub so far."), { status: 400 });
+    const [owner, name] = repo.split("/");
+    const threads: ReviewThread[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < THREAD_PAGES; page++) {
+      const res: any = await this.deps.gh(["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`,
+        ...(after ? ["-f", `after=${after}`] : [])]);
+      const pr = res?.data?.repository?.pullRequest;
+      if (!pr) throw Object.assign(new Error("That pull request wasn't found."), { status: 404 });
+      if (pr.state !== "OPEN") return { open: false, threads: [] };
+      for (const node of (pr.reviewThreads?.nodes || []).filter(Boolean)) {
+        const t = mapThread(node);
+        let info = node.comments?.pageInfo;
+        for (let cp = 0; info?.hasNextPage && info.endCursor && cp < THREAD_PAGES; cp++) {
+          const more: any = await this.deps.gh(["api", "graphql", "-f", `query=${THREAD_COMMENTS_QUERY}`, "-f", `id=${t.id}`, "-f", `after=${info.endCursor}`]);
+          const c = more?.data?.node?.comments;
+          t.comments.push(...((c && c.nodes) || []).filter(Boolean).map(mapComment));
+          info = c?.pageInfo;
+        }
+        threads.push(t);
+      }
+      const info = pr.reviewThreads?.pageInfo;
+      if (!info?.hasNextPage || !info.endCursor) break;
+      after = info.endCursor;
+    }
+    return { open: true, threads };
+  }
+
+  /** Refuses (404) a thread that isn't on this PR, and (409) a PR that isn't open: before anything is written. */
+  private async threadOnPr(repo: string, number: number, threadId: string): Promise<void> {
+    if (this.deps.codeHost().kind !== "github") throw Object.assign(new Error("Reviews only reads GitHub so far."), { status: 400 });
+    const notHere = () => Object.assign(new Error("That comment thread isn't on this pull request."), { status: 404 });
+    const res: any = await this.deps.gh(["api", "graphql", "-f", `query=${THREAD_OWNER_QUERY}`, "-f", `id=${threadId}`]).catch((e: Error) => {
+      if (/resolve to a node|NOT_FOUND/i.test(e.message)) throw notHere();
+      throw e;
+    });
+    const pr = res?.data?.node?.pullRequest;
+    if (!pr || pr.number !== number || String(pr.repository?.nameWithOwner || "").toLowerCase() !== repo.toLowerCase()) throw notHere();
+    if (pr.state !== "OPEN") throw Object.assign(new Error("This pull request isn't open any more."), { status: 409 });
+  }
+
+  /** A GraphQL mutation as the person; its variables go as JSON on stdin, so a comment's text never reaches the command line. */
+  private async mutate(query: string, variables: Record<string, string>, field: string): Promise<any> {
+    const res = await this.deps.ghPost(["api", "graphql", "--input", "-"], JSON.stringify({ query, variables }));
+    const out = res?.data?.[field];
+    if (!out) {
+      const msg = (Array.isArray(res?.errors) ? res.errors.map((e: any) => [e?.type, e?.message].filter(Boolean).join(": ")) : []).filter(Boolean).join("; ");
+      throw new Error(msg || "GitHub didn't do it.");
+    }
+    return out;
+  }
+
+  /**
+   * Replies to a review thread as the person. When they have a pending review on GitHub, GitHub
+   * puts the reply in it (pending: true) and it's only seen once they submit that review there.
+   */
+  async replyThread(repo: string, number: number, threadId: string, body: string): Promise<ReviewThreadComment> {
+    const text = String(body ?? "").trim().slice(0, REPLY_MAX);
+    if (!text) throw Object.assign(new Error("Write a reply first."), { status: 400 });
+    await this.threadOnPr(repo, number, threadId);
+    const out = await this.mutate(
+      `mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{${COMMENT_FIELDS}}}}`,
+      { threadId, body: text }, "addPullRequestReviewThreadReply",
+    ).catch((e: Error) => { throw forbidden(e.message) ? Object.assign(new Error(`GitHub didn't let you reply: ${e.message}`), { status: 403 }) : e; });
+    if (!out.comment) throw new Error("GitHub didn't add the reply.");
+    return mapComment(out.comment);
+  }
+
+  /** Resolves (or reopens) a review thread as the person; GitHub decides who may (the PR's author, or write access). */
+  async resolveThread(repo: string, number: number, threadId: string, resolved: boolean): Promise<ReviewThreadState> {
+    await this.threadOnPr(repo, number, threadId);
+    const field = resolved ? "resolveReviewThread" : "unresolveReviewThread";
+    const out = await this.mutate(`mutation($threadId:ID!){${field}(input:{threadId:$threadId}){thread{${STATE_FIELDS}}}}`, { threadId }, field)
+      .catch((e: Error) => { throw forbidden(e.message) ? Object.assign(new Error(NO_RESOLVE), { status: 403 }) : e; });
+    const t = out.thread || {};
+    return { id: String(t.id ?? threadId), isResolved: !!t.isResolved, resolvedBy: t.resolvedBy?.login || null, canResolve: !!t.viewerCanResolve, canUnresolve: !!t.viewerCanUnresolve };
   }
 
   /** One job per key at a time: asking again while it runs waits for the same one. */

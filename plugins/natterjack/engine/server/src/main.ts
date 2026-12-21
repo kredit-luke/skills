@@ -47,7 +47,7 @@ import { JiraTriggers } from "./bot-triggers.ts";
 import { TRANSCRIBE_MAX_BYTES, WHISPER_MODELS, Whisper, pickModel, whisperInstallCommand, whisperPrompt } from "./whisper.ts";
 import { hardware } from "./hardware.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
-import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
+import { Reviews, askChangePrompt, numberParam, repoParam, threadIdParam } from "./reviews.ts";
 import { locate as locateReviewFile } from "./review-locate.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
 import { type FactoryRun, type FoundPr, type PrLookup, type PrLookupHistory, addDiscoveredPrs, gateApprovalReply, gateContinuation, prLookups, runPrLookups, webhookTarget, auditCsv, auditRows, buildBoard, factoryConfigState, factoryLaunchBlocker, factoryNotices, inFlightTickets, intakeCandidates, manifestFile, normalizeManifest, overrideGateDecision, rateAssessment, readManifests, readPlan, recordGateDecision, relatedPrs, saveFactoryConfig, setPrStates } from "./factory.ts";
@@ -2393,13 +2393,15 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       if (!repo || !number) return sendError(res, 400, "Invalid pull request");
       return sendJson(res, relatedPrs(readManifests(undefined, Infinity).manifests, `https://github.com/${repo}/pull/${number}`));
     }
-    if (p === "/api/reviews/diff" || p === "/api/reviews/guide" || p === "/api/reviews/security" || p === "/api/reviews/agent" || p === "/api/reviews/head") {
+    if (p === "/api/reviews/diff" || p === "/api/reviews/guide" || p === "/api/reviews/security" || p === "/api/reviews/agent" || p === "/api/reviews/head" || p === "/api/reviews/threads") {
       const repo = repoParam(q("repo"));
       const number = numberParam(q("number"));
       if (!repo || !number) return sendError(res, 400, "Invalid pull request");
       // The guided review's check for new commits: one small read.
       if (p === "/api/reviews/head") return sendJson(res, await reviews.head(repo, number));
       if (p === "/api/reviews/diff") return sendJson(res, await reviews.diff(repo, number));
+      // The PR's review threads, read live as the person (GraphQL through gh).
+      if (p === "/api/reviews/threads") return sendJson(res, await reviews.threads(repo, number));
       if (p === "/api/reviews/agent") return sendJson(res, await reviews.savedAgentReview(repo, number, isAgentId(q("agent")) ? (q("agent") as AgentId) : null));
       return sendJson(res, p === "/api/reviews/guide" ? await reviews.savedGuide(repo, number) : await reviews.savedSecurity(repo, number));
     }
@@ -3236,6 +3238,17 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       if (run) changeRuns.set(key, run.id);
       return sendJson(res, { posted, run, launchError });
     } finally { changing.delete(key); }
+  }
+  if (p === "/api/reviews/thread/reply" || p === "/api/reviews/thread/resolve") {
+    // Replies to or resolves a review thread on GitHub as the person: only ever from their click on the Reviews page.
+    const repo = repoParam(body.repo);
+    const number = numberParam(body.number);
+    if (!repo || !number) return sendError(res, 400, "Invalid pull request");
+    const threadId = threadIdParam(body.threadId);
+    if (!threadId) return sendError(res, 400, "Invalid thread");
+    if (p === "/api/reviews/thread/reply") return sendJson(res, await reviews.replyThread(repo, number, threadId, String(body.body ?? "")));
+    if (typeof body.resolved !== "boolean") return sendError(res, 400, "Say whether to resolve or reopen it.");
+    return sendJson(res, await reviews.resolveThread(repo, number, threadId, body.resolved));
   }
   if (p === "/api/reviews/submit") {
     // Posts to GitHub as the person: only ever from their click on the Reviews page.
