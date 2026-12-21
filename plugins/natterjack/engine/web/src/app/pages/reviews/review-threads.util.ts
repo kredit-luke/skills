@@ -1,4 +1,14 @@
-import type { DiffFile, DiffLine, ReviewThread, ReviewThreadComment, ReviewThreadState } from '../../../../../shared/api';
+import type { DiffFile, DiffLine, ReviewThread, ReviewThreadComment, ReviewThreads, ReviewThreadState } from '../../../../../shared/api';
+
+/**
+ * The threads to show against the diff on screen. Their line numbers are for the head commit they
+ * were read at: after a push, the old diff can still be on screen (or the threads be older than the
+ * new diff), and the lines wouldn't match. Then none show until both are for the same commit.
+ */
+export function threadsForDiff(diff: { sha: string } | null, t: ReviewThreads | null): ReviewThread[] {
+  if (!diff || !t) return [];
+  return t.head && t.head !== diff.sha ? [] : t.threads;
+}
 
 /** Where the review threads go: on a row of the diff (by rowKey), or in the list above it. */
 export interface PlacedThreads { at: Map<string, ReviewThread[]>; elsewhere: ReviewThread[] }

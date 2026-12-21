@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiffFile, DiffLine, ReviewThread, ReviewThreadComment } from '../../../../../shared/api';
-import { cleanBody, lineLabel, placeThreads, rowKey, toggleAction, withReply, withState } from './review-threads.util';
+import { cleanBody, lineLabel, placeThreads, rowKey, threadsForDiff, toggleAction, withReply, withState } from './review-threads.util';
 
 const L = (t: DiffLine['t'], old: number | null, nw: number | null, text = ''): DiffLine => ({ t, text, old, new: nw });
 // src/a.ts: line 10 is context on both sides, old 11 was deleted, new 11 was added, then context 12/12.
@@ -126,5 +126,22 @@ describe('cleanBody', () => {
 
   it('leaves ordinary markdown alone', () => {
     expect(cleanBody('Use `retry()` and [docs](https://x.io)')).toBe('Use `retry()` and [docs](https://x.io)');
+  });
+});
+
+describe('threadsForDiff', () => {
+  const t = (head: string | null | undefined) => ({ open: true, head, threads: [thread()] });
+  it('shows threads read at the commit whose diff is on screen', () => {
+    expect(threadsForDiff({ sha: 'abc' }, t('abc')).map((x) => x.id)).toEqual(['T1']);
+  });
+
+  it('shows none while the diff and the threads are for different commits (just after a push)', () => {
+    expect(threadsForDiff({ sha: 'old' }, t('new'))).toEqual([]);
+  });
+
+  it('shows none before both have loaded, and keeps threads with no head', () => {
+    expect(threadsForDiff(null, t('abc'))).toEqual([]);
+    expect(threadsForDiff({ sha: 'abc' }, null)).toEqual([]);
+    expect(threadsForDiff({ sha: 'abc' }, t(null)).length).toBe(1);
   });
 });

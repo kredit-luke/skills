@@ -1099,7 +1099,8 @@ export interface ReviewThread {
   comments: ReviewThreadComment[];
 }
 /** GET /api/reviews/threads?repo=&number=: the PR's review threads, read live as the person. open false: the PR isn't open (no threads). */
-export interface ReviewThreads { open: boolean; threads: ReviewThread[] }
+/** `head`: the PR's head commit the threads' `line` numbers refer to (absent when the PR isn't open). */
+export interface ReviewThreads { open: boolean; head?: string | null; threads: ReviewThread[] }
 /** POST /api/reviews/thread/reply { repo, number, threadId, body } answers with the posted ReviewThreadComment. */
 export interface ReviewThreadReply { repo: string; number: number; threadId: string; body: string }
 /** POST /api/reviews/thread/resolve { repo, number, threadId, resolved } answers with the thread's new state. */

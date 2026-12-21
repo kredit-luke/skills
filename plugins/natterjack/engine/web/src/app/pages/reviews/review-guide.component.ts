@@ -10,7 +10,7 @@ import { OpenInMenuComponent } from './open-in-menu.component';
 import { ReviewThreadComponent } from './review-thread.component';
 import { type OpenInTarget, localLine, locateQuery, menuItems, oldSideLine } from './open-in.util';
 import { type DraftComment, type HunkGroup, draftsKey, groupHunks, hunkLabel, lineKey, noHunkLabel, progressKey } from './review-guide.util';
-import { lineLabel, placeThreads, rowKey } from './review-threads.util';
+import { lineLabel, placeThreads, rowKey, threadsForDiff } from './review-threads.util';
 
 /** How often an open guided review checks whether the PR has new commits. */
 const REFRESH_MS = 30_000;
@@ -365,7 +365,9 @@ export class ReviewGuideComponent {
   readonly threads = signal<ReviewThreads | null>(null);
   readonly threadsErr = signal<string | null>(null);
   /** Each thread on its diff row, or in the list above the diff. */
-  readonly placed = computed(() => placeThreads(this.diff()?.files || [], this.threads()?.threads || []));
+  readonly placed = computed(() => placeThreads(this.diff()?.files || [], threadsForDiff(this.diff(), this.threads())));
+  /** Each thread read gets a number; only the newest one started may show (reads overlap: timer, own writes). */
+  private threadsSeq = 0;
   lineLabel = lineLabel;
   readonly doneCount = computed(() => CHAPTERS.filter((c) => this.done()[c]).length);
 
@@ -428,12 +430,17 @@ export class ReviewGuideComponent {
   /** Reads the PR's review threads again (after the person's own post, a thread's change, or on the timer). */
   async refreshThreads(): Promise<void> { await this.loadThreads(this.gen); }
 
-  /** Reads the threads for load `gen`; an answer for an older load is dropped, and a failed read keeps what's shown. */
+  /**
+   * Reads the threads for load `gen`. An answer for an older load, or from a read that a newer one
+   * started after, is dropped (a slow read mustn't undo a resolve or a reply); a failed read keeps what's shown.
+   */
   private async loadThreads(gen: number): Promise<void> {
+    const seq = ++this.threadsSeq;
+    const current = () => gen === this.gen && seq === this.threadsSeq;
     try {
       const t = await this.api.get<ReviewThreads>(`/api/reviews/threads?repo=${encodeURIComponent(this.repo())}&number=${this.number()}`);
-      if (gen === this.gen) { this.threads.set(t); this.threadsErr.set(null); }
-    } catch (e) { if (gen === this.gen) this.threadsErr.set((e as Error).message); }
+      if (current()) { this.threads.set(t); this.threadsErr.set(null); }
+    } catch (e) { if (current()) this.threadsErr.set((e as Error).message); }
   }
 
   compose(path: string, line: number): void {

@@ -246,10 +246,10 @@ function fakeThreadsGh(opts: { state?: string; pages?: any[][]; commentPages?: R
     if (query.includes("reviewThreads(")) {
       const after = field(args, "after");
       const i = after ? Number(after.replace("tc", "")) : 0;
-      return { data: { repository: { pullRequest: { state: opts.state || "OPEN", reviewThreads: {
+      return { data: { repository: { pullRequest: { state: opts.state || "OPEN", headRefOid: "abc123", reviewThreads: {
         pageInfo: { hasNextPage: i + 1 < pages.length, endCursor: i + 1 < pages.length ? `tc${i + 1}` : null }, nodes: pages[i] } } } } };
     }
-    if (query.includes("comments(first:100,after:$after)")) {
+    if (query.includes("node(id:$id){... on PullRequestReviewThread{comments(")) {
       const id = field(args, "id")!;
       const cp = (opts.commentPages || {})[id] || [];
       const after = field(args, "after")!;
@@ -282,6 +282,7 @@ test("threads: maps GitHub's review threads, bot authors included", async () => 
   ]] });
   const t = await f.r.threads("acme/api", 1);
   assert.equal(t.open, true);
+  assert.equal(t.head, "abc123", "the head commit the line numbers refer to");
   assert.deepEqual(t.threads[0], {
     id: "T1", path: "src/http.ts", side: "RIGHT", line: 12, startLine: null, originalLine: 12, originalStartLine: null, subject: "LINE",
     isResolved: false, isOutdated: false, canResolve: true, canUnresolve: false, canReply: true, resolvedBy: null,
@@ -296,7 +297,7 @@ test("threads: maps GitHub's review threads, bot authors included", async () => 
   assert.ok(call.includes("owner=acme") && call.includes("name=api") && call.includes("number=1"));
 });
 
-test("threads: pages through threads, and through a thread's comments past the first 100", async () => {
+test("threads: pages through threads, and through a thread's comments past the first page", async () => {
   const long = thread({ id: "T5", comments: { pageInfo: { hasNextPage: true, endCursor: "cc0" }, nodes: [comment({ id: "C1" })] } });
   const f = fakeThreadsGh({
     pages: [[thread({ id: "T1" }), long], [thread({ id: "T9" })]],
@@ -307,6 +308,11 @@ test("threads: pages through threads, and through a thread's comments past the f
   assert.deepEqual(t.threads[1].comments.map((c) => c.id), ["C1", "C2", "C3"]);
   assert.ok(f.calls.some((c) => c.includes("after=tc1")), "the second page of threads asks after the first's cursor");
   assert.ok(f.calls.some((c) => c.includes("id=T5") && c.includes("after=cc0")));
+  // Small pages: bot comments can be large and one gh answer is capped at 4 MB.
+  const q = (c: string[]) => c.find((a) => a.startsWith("query=")) || "";
+  assert.match(q(f.calls[0]), /reviewThreads\(first:25,/);
+  assert.match(q(f.calls[0]), /comments\(first:20\)/);
+  assert.match(q(f.calls.find((c) => c.includes("id=T5"))!), /comments\(first:50,/);
 });
 
 test("threads: a PR that isn't open has none", async () => {

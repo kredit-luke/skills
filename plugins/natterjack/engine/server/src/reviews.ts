@@ -72,14 +72,22 @@ export function threadIdParam(v: unknown): string | null {
   return typeof v === "string" && /^[A-Za-z0-9_=-]{1,200}$/.test(v) ? v : null;
 }
 
-/** Pages of review threads (and of one thread's comments) read at most: 100 a page. */
-const THREAD_PAGES = 10;
+/**
+ * Review threads are read in small pages: bot comments can carry tens of KB of hidden state each,
+ * and one gh answer is capped at 4 MB. A page holds THREADS_PER_PAGE threads with their first
+ * INLINE_COMMENTS comments; a thread's other comments come COMMENTS_PER_PAGE at a time.
+ * At most THREAD_PAGES pages of threads (and of one thread's comments) are read.
+ */
+const THREADS_PER_PAGE = 25;
+const INLINE_COMMENTS = 20;
+const COMMENTS_PER_PAGE = 50;
+const THREAD_PAGES = 20;
 /** What a reply carries at most (GitHub's own limit is 65536). */
 const REPLY_MAX = 60_000;
 const COMMENT_FIELDS = "id author{login __typename} body createdAt url state";
 const THREAD_FIELDS = "id isResolved isOutdated subjectType path diffSide line startLine originalLine originalStartLine viewerCanResolve viewerCanUnresolve viewerCanReply resolvedBy{login}";
-const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){state reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{${THREAD_FIELDS} comments(first:100){pageInfo{hasNextPage endCursor} nodes{${COMMENT_FIELDS}}}}}}}}`;
-const THREAD_COMMENTS_QUERY = `query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{${COMMENT_FIELDS}}}}}}`;
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){state headRefOid reviewThreads(first:${THREADS_PER_PAGE},after:$after){pageInfo{hasNextPage endCursor} nodes{${THREAD_FIELDS} comments(first:${INLINE_COMMENTS}){pageInfo{hasNextPage endCursor} nodes{${COMMENT_FIELDS}}}}}}}}`;
+const THREAD_COMMENTS_QUERY = `query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:${COMMENTS_PER_PAGE},after:$after){pageInfo{hasNextPage endCursor} nodes{${COMMENT_FIELDS}}}}}}`;
 const THREAD_OWNER_QUERY = "query($id:ID!){node(id:$id){... on PullRequestReviewThread{pullRequest{number state repository{nameWithOwner}}}}}";
 const STATE_FIELDS = "id isResolved resolvedBy{login} viewerCanResolve viewerCanUnresolve";
 const NO_RESOLVE = "Only the author or someone with write access can resolve this.";
@@ -614,12 +622,14 @@ export class Reviews {
     const [owner, name] = repo.split("/");
     const threads: ReviewThread[] = [];
     let after: string | null = null;
+    let head: string | null = null;
     for (let page = 0; page < THREAD_PAGES; page++) {
       const res: any = await this.deps.gh(["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`,
         ...(after ? ["-f", `after=${after}`] : [])]);
       const pr = res?.data?.repository?.pullRequest;
       if (!pr) throw Object.assign(new Error("That pull request wasn't found."), { status: 404 });
       if (pr.state !== "OPEN") return { open: false, threads: [] };
+      head ??= pr.headRefOid || null;
       for (const node of (pr.reviewThreads?.nodes || []).filter(Boolean)) {
         const t = mapThread(node);
         let info = node.comments?.pageInfo;
@@ -635,7 +645,7 @@ export class Reviews {
       if (!info?.hasNextPage || !info.endCursor) break;
       after = info.endCursor;
     }
-    return { open: true, threads };
+    return { open: true, head, threads };
   }
 
   /** Refuses (404) a thread that isn't on this PR, and (409) a PR that isn't open: before anything is written. */
