@@ -13,9 +13,12 @@ export function groupFindings(findings: AgentFinding[]): { id: AgentFindingCateg
   return CATEGORIES.map((c) => ({ id: c.id, label: c.label, items: findings.filter((f) => f.category === c.id) })).filter((g) => g.items.length);
 }
 
-/** Picked to post at first: everything but nitpicks. */
-export function initialPicks(findings: AgentFinding[]): Set<string> {
-  return new Set(findings.filter((f) => f.category !== 'nitpick').map((f) => f.id));
+/**
+ * Picked to post at first: everything but nitpicks when the reviewer just asked the agent; nothing
+ * for a saved review that loaded by itself, so a verdict never takes findings nobody chose.
+ */
+export function initialPicks(findings: AgentFinding[], asked: boolean): Set<string> {
+  return asked ? new Set(findings.filter((f) => f.category !== 'nitpick').map((f) => f.id)) : new Set();
 }
 
 /** A finding as a PR comment: its category and title, the (maybe edited) text, and which agent found it. */

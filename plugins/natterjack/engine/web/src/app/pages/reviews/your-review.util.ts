@@ -48,7 +48,8 @@ export interface SubmitState { event: ReviewEvent; text: string; comments: numbe
 /** Why the review can't be submitted yet, or null when it can. */
 export function submitBlock(s: SubmitState): string | null {
   if (s.sending) return 'Sending your review…';
-  if (s.hold) return s.hold;
+  // Approving or requesting changes binds to the commit on screen; a comment doesn't.
+  if (s.hold && s.event !== 'COMMENT') return s.hold;
   if (s.mine && s.event !== 'COMMENT') return "GitHub doesn't let you approve or request changes on your own PR.";
   if (s.event === 'COMMENT' && !s.comments && !s.text.trim()) return 'Nothing to post yet.';
   if (s.event === 'REQUEST_CHANGES' && !s.text.trim()) return 'Say what needs to change.';

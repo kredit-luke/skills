@@ -13,7 +13,9 @@ describe('agent review findings', () => {
   });
 
   it('picks everything but nitpicks at first', () => {
-    expect([...initialPicks([finding({ id: 'a' }), finding({ id: 'b', category: 'nitpick' }), finding({ id: 'c', category: 'performance' })])]).toEqual(['a', 'c']);
+    const fs = [finding({ id: 'a' }), finding({ id: 'b', category: 'nitpick' }), finding({ id: 'c', category: 'performance' })];
+    expect([...initialPicks(fs, true)]).toEqual(['a', 'c']);
+    expect([...initialPicks(fs, false)]).toEqual([]);
   });
 
   it('writes the comment with the category, severity, edited text and the agent', () => {

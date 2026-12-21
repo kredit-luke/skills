@@ -50,7 +50,10 @@ describe('submitBlock', () => {
   });
 
   it('blocks while held or while a review is being sent', () => {
-    expect(submitBlock(state({ hold: "Waiting for this commit's diff to load." }))).toBe("Waiting for this commit's diff to load.");
+    expect(submitBlock(state({ event: 'APPROVE', hold: "Waiting for this commit's diff to load." }))).toBe("Waiting for this commit's diff to load.");
+    expect(submitBlock(state({ event: 'REQUEST_CHANGES', text: 'x', hold: 'h' }))).toBe('h');
+    // A comment doesn't bind to the diff on screen: it can go while the diff loads or failed to.
+    expect(submitBlock(state({ hold: 'h' }))).toBeNull();
     expect(submitBlock(state({ sending: true }))).not.toBeNull();
   });
 

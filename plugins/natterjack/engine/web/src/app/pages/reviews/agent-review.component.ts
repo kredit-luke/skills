@@ -59,7 +59,7 @@ import type { FindingPick } from './your-review.util';
             </ul>
           }
           @if (r.findings.length) {
-            <p class="faint note">{{ pickCount() }} picked: they go in Your review, posted with it.</p>
+            <p class="faint note">{{ pickCount() ? pickCount() + ' picked: they go in Your review, posted with it.' : 'Tick the ones to post with Your review.' }}</p>
           }
         }
       </section>
@@ -120,7 +120,10 @@ export class AgentReviewComponent {
 
   constructor() {
     effect(() => { this.sha(); this.load(this.repo(), this.number()); });
-    inject(DestroyRef).onDestroy(() => this.stopTimer());
+    // Another tab posted findings from this review: mark them here too, so they can't go twice.
+    const onStorage = (e: StorageEvent) => { if (e.key === postedKey(this.repo(), this.number())) this.syncPosted(e.newValue); };
+    try { window.addEventListener('storage', onStorage); } catch { /* no window (tests) */ }
+    inject(DestroyRef).onDestroy(() => { this.stopTimer(); try { window.removeEventListener('storage', onStorage); } catch {} });
   }
 
   rel(t: string): string { return relTime(t); }
@@ -137,16 +140,24 @@ export class AgentReviewComponent {
   }
   private isShown(p: FindingPick): boolean { return !!this.review()?.findings.includes(p.finding); }
 
-  private show(r: AgentReview | null): void {
+  /** asked: the reviewer just asked the agent for it (not a saved one loading by itself). */
+  private show(r: AgentReview | null, asked = false): void {
     this.review.set(r);
-    this.picked.set(initialPicks(r?.findings || []));
+    this.picked.set(initialPicks(r?.findings || [], asked));
     // Findings already posted from this review (in an earlier visit too) stay posted: never sent twice.
-    let posted = new Set<string>();
-    if (r) { try { posted = postedIn(localStorage.getItem(postedKey(this.repo(), this.number())), reviewKey(r)); } catch {} }
-    this.posted.set(posted);
-    this.picked.update((s) => new Set([...s].filter((id) => !posted.has(id))));
+    let raw: string | null = null;
+    try { raw = localStorage.getItem(postedKey(this.repo(), this.number())); } catch {}
+    this.syncPosted(raw);
     this.edits.set({});
     this.editing.set(null);
+  }
+
+  /** Marks the review's findings posted as the stored value says, and unticks them. */
+  private syncPosted(raw: string | null): void {
+    const r = this.review();
+    const posted = r ? postedIn(raw, reviewKey(r)) : new Set<string>();
+    this.posted.set(posted);
+    this.picked.update((s) => new Set([...s].filter((id) => !posted.has(id))));
   }
 
   private async load(repo: string, n: number): Promise<void> {
@@ -173,7 +184,7 @@ export class AgentReviewComponent {
     this.timer = setInterval(() => this.elapsed.set(Math.round((Date.now() - t0) / 1000)), 1000);
     try {
       const r = await this.api.post<AgentReview>('/api/reviews/agent', { repo: this.repo(), number: this.number(), agent, force });
-      if (gen === this.gen) this.show(r);
+      if (gen === this.gen) this.show(r, true);
     } catch (e) {
       if (gen === this.gen) this.err.set((e as Error).message);
     } finally {
