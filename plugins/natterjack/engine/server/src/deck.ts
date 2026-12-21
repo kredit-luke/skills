@@ -142,6 +142,11 @@ class Deck {
    * default. `allowed` holds the valid models and efforts. Throws on a bad value.
    */
   savePersonal(patch: { limits?: Record<string, any>; defaults?: Record<string, any>; issues?: { query?: string | null; implementBot?: string | null } }, allowed: { models: (m: string) => boolean; efforts: string[] }) {
+    // personal() reads a broken file as empty: writing over it would lose what's in it.
+    if (fs.existsSync(this.settingsPath)) {
+      try { JSON.parse(fs.readFileSync(this.settingsPath, "utf-8")); }
+      catch { throw new Error(`Your personal settings file (ledger ${path.basename(this.settingsPath)}) isn't valid JSON. Fix or delete it, then try again.`); }
+    }
     const cur = this.personal();
     if (patch.issues && "query" in patch.issues) {
       const q = patch.issues.query;
@@ -174,7 +179,7 @@ class Deck {
       cur.defaults[k] = v;
     }
     fs.mkdirSync(path.dirname(this.settingsPath), { recursive: true });
-    fs.writeFileSync(this.settingsPath, JSON.stringify(cur, null, 2));
+    writeAtomic(this.settingsPath, JSON.stringify(cur, null, 2));
     return cur;
   }
 

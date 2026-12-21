@@ -10,7 +10,7 @@ import { AgentFieldsComponent } from './agent-fields.component';
 import { botReadOnly, llmSummary } from '../pages/bots/bots.util';
 import { AttachComponent } from './attach.component';
 import { BotAvatarComponent } from './bot-avatar.component';
-import { botMode, initialBot } from './launch-bot.util';
+import { botMode, initialBot, tagBotId } from './launch-bot.util';
 import { SlashInputComponent } from './slash-input.component';
 
 const PERM_LABELS: Record<string, string> = {
@@ -151,6 +151,8 @@ export class LaunchDialogComponent {
   readonly prompt = signal('');
   /** Run it as this bot: its instructions, memory, LLM, effort and access (the server fills them in). */
   readonly botId = signal('');
+  /** You picked the bot yourself: the deck or bot list loading or refreshing no longer changes it. */
+  private readonly botPicked = signal(false);
   readonly bots = computed<BotView[]>(() => (this.data.bots() || []).filter((b) => !b.problem));
   readonly bot = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
   /** 'tag' for the implement preset: the bot only lists the run in its channel (the server enforces it). */
@@ -179,6 +181,13 @@ export class LaunchDialogComponent {
       const r = this.req();
       if (r) untracked(() => this.init(r));
     });
+    // Implement's starting bot needs the deck and the bot list: follow them as they load, until you pick one.
+    effect(() => {
+      const r = this.req();
+      const deck = this.deck();
+      const bots = this.data.bots();
+      if (r && !untracked(this.botPicked)) untracked(() => this.botId.set(initialBot(r.presetId, deck, bots)));
+    });
   }
 
   private init(r: LaunchOptions): void {
@@ -201,12 +210,9 @@ export class LaunchDialogComponent {
       if (!this.data.docSites().length) this.data.loadDocs();
       this.prompt.set(r.prompt || '');
       // Implement starts on your last Implement's bot (or the Factory's intake bot); everything else on none.
+      this.botPicked.set(false);
       this.botId.set(initialBot(r.presetId, this.data.deck(), this.data.bots()));
-      if (this.data.bots() === null) {
-        this.data.loadBots().then(() => {
-          if (this.req() === r && !this.botId()) this.botId.set(initialBot(r.presetId, this.data.deck(), this.data.bots()));
-        });
-      }
+      if (this.data.bots() === null) this.data.loadBots();
       this.touched.set(false);
       this.error.set('');
       this.busy.set(false);
@@ -223,6 +229,7 @@ export class LaunchDialogComponent {
   botSummary(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
   /** A bot's workspace, when it has one, replaces the picked one (still changeable). A tag doesn't carry it. */
   pickBot(id: string): void {
+    this.botPicked.set(true);
     this.botId.set(id);
     const w = this.fullBot()?.workspace;
     if (w) this.ws.set(w);
@@ -249,10 +256,11 @@ export class LaunchDialogComponent {
       trigger: r.trigger,
       attachments: this.att()?.ids() || [],
     };
-    // As a bot: the server takes the LLM, effort and access from it. Only tagged (implement): the dialog's settings stay.
-    const tagged = this.bot();
+    // As a bot: the server takes the LLM, effort and access from it. Only tagged (implement): the dialog's settings stay,
+    // and the server remembers the pick ('' = no bot) only when the bot field was there to pick from.
     const bot = this.fullBot();
-    if (tagged) body.botId = tagged.id;
+    const tagged = this.botMode() === 'tag' ? tagBotId(this.bot()?.id || '', this.bots().length > 0) : bot?.id;
+    if (tagged !== undefined) body.botId = tagged;
     if (bot) for (const k of ['agent', 'model', 'effort', 'permissionMode', 'planMode'] as const) delete body[k];
     if (this.autonomous() && !this.hasAutoOption()) body.autonomous = true;
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));

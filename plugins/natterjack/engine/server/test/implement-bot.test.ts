@@ -52,6 +52,15 @@ test("implementBot and the board filter don't touch each other or the other pers
   assert.deepEqual(deck.personal().issues, {});
 });
 
+test("a settings file that doesn't parse is never written over", () => {
+  const { deck, file } = freshDeck();
+  const broken = '{"limits":{"maxConcurrentRuns":3},}';
+  fs.writeFileSync(file, broken);
+  assert.throws(() => deck.savePersonal({ issues: { implementBot: "engineer" } }, allowed), /isn't valid JSON/);
+  assert.throws(() => deck.savePersonal({ limits: { maxConcurrentRuns: 4 } }, allowed), /isn't valid JSON/);
+  assert.equal(fs.readFileSync(file, "utf-8"), broken);
+});
+
 // ------------------------------------------------------------ the dialog's default
 
 test("effectiveImplementBot: the remembered bot wins; an explicit no-bot wins over intake", () => {
@@ -87,9 +96,10 @@ test("launchBotPlan: other presets and plain runs keep the full bot, and nothing
   assert.deepEqual(launchBotPlan(undefined, "implement", undefined, "jira:engineer"), { bot: null, tag: null, remember: false });
 });
 
-test("launchBotPlan: only a person's launch from the dialog is remembered, a no-bot one too", () => {
-  assert.deepEqual(launchBotPlan("implement", "implement", undefined, "manual"), { bot: null, tag: null, remember: true });
+test("launchBotPlan: only a person's launch from the dialog that made a choice is remembered, a no-bot one too", () => {
   assert.deepEqual(launchBotPlan("implement", "implement", "", "manual"), { bot: null, tag: null, remember: true });
+  assert.deepEqual(launchBotPlan("implement", "implement", undefined, "manual"), { bot: null, tag: null, remember: false }, "no bot field: nothing chosen");
+  assert.deepEqual(launchBotPlan("implement", "implement", null, "manual"), { bot: null, tag: null, remember: false });
   for (const trigger of ["routine:nightly", "jira:engineer", "factory", "factory-auto", "issues", "meetings"]) {
     assert.equal(launchBotPlan("implement", "implement", undefined, trigger).remember, false, trigger);
   }

@@ -1480,10 +1480,12 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
   if (plan.bot && !found) throw httpError(400, `Unknown bot ${plan.bot}`);
   if (found?.problem) throw httpError(400, `The bot ${found.bot.name} can't run: ${found.problem}`);
   const bot = found?.bot || null;
-  // Only tagged: a bot missing here (another person's, or removed) leaves the run untagged.
+  // An Implement launch's tag names a bot this dashboard must have, as a full bot would (nothing is remembered).
+  if (plan.tag && !bots.get(plan.tag)) throw httpError(400, `Unknown bot ${plan.tag}`);
+  // Factory intake's tag: a bot missing here (another person's, or removed) leaves the run untagged.
   // `bot` stays null for a tag, so none of the bot's settings, prompt or memory below apply.
   const tag = bot ? { botId: undefined, warning: null }
-    : plan.tag ? botTag(plan.tag, (id) => !!bots.get(id), "Implement")
+    : plan.tag ? { botId: plan.tag, warning: null }
     : botTag(extra.tagBotId, (id) => !!bots.get(id));
   if (tag.warning) console.warn(tag.warning);
   const tagId = tag.botId;
@@ -1574,9 +1576,13 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
   return meta;
 }
 
-/** Saves the bot your next Implement starts on (deck.ts issues.implementBot). A failed save never fails the launch. */
+/**
+ * Saves the bot your next Implement starts on (deck.ts issues.implementBot; "" = no bot). A launch on
+ * what the dialog offered anyway saves nothing, so an untouched default never becomes your choice and
+ * a later change to factory.json intake.bot still reaches you. A failed save never fails the launch.
+ */
 function rememberImplementBot(id: string): void {
-  if ((deck.personal().issues.implementBot ?? null) === id) return;
+  if ((id || null) === implementBotView()) return;
   try {
     deck.savePersonal({ issues: { implementBot: id } }, { models: (m) => MODEL_RE.test(m) || isRoutedId(m), efforts: EFFORTS });
     live.refresh("deck");

@@ -390,25 +390,25 @@ export function autoCreatesRoutine(meta: Pick<RunMeta, "botId" | "botTagOnly" | 
 }
 
 /**
- * A bot as a run's tag (factory.json intake.bot, or the bot an Implement launch picked): the id when
- * this dashboard has that bot (`has`), else no tag and the warning to log, starting with `from`.
- * A tag only sets RunMeta.botId and botTagOnly, nothing else.
+ * factory.json intake.bot as a run's tag: the id when this dashboard has that bot (`has`), else
+ * no tag and the warning to log. A tag only sets RunMeta.botId and botTagOnly, nothing else.
  */
-export function botTag(id: string | null | undefined, has: (id: string) => boolean, from = "Factory intake"): { botId: string | undefined; warning: string | null } {
+export function botTag(id: string | null | undefined, has: (id: string) => boolean): { botId: string | undefined; warning: string | null } {
   if (!id) return { botId: undefined, warning: null };
   if (has(id)) return { botId: id, warning: null };
-  return { botId: undefined, warning: `${from}: no bot ${id} on this dashboard; the run isn't tagged.` };
+  return { botId: undefined, warning: `Factory intake: no bot ${id} on this dashboard; the run isn't tagged.` };
 }
 
 /**
  * How a launch uses its `botId`. The implement preset (deck.json issues.implementPreset) only ever
  * takes it as a tag, so the bot's instructions, memory, model, effort, access and workspace never
  * apply to it; any other launch runs as the bot. `remember`: a person's launch of implement from
- * the dialog (trigger "manual"), whose choice (no bot too) is saved as their issues.implementBot.
+ * the dialog (trigger "manual") that made a choice: a bot id, or "" for no bot. A launch without a
+ * `botId` (the dialog showed no bot field) chose nothing, so nothing is saved.
  */
 export function launchBotPlan(presetId: string | null | undefined, implementPreset: string, botId: string | null | undefined, trigger: string): { bot: string | null; tag: string | null; remember: boolean } {
   const id = botId ? String(botId) : null;
-  if (presetId && presetId === implementPreset) return { bot: null, tag: id, remember: trigger === "manual" };
+  if (presetId && presetId === implementPreset) return { bot: null, tag: id, remember: trigger === "manual" && typeof botId === "string" };
   return { bot: id, tag: null, remember: false };
 }
 
