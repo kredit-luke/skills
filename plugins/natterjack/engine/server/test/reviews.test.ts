@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CAPS, Reviews, askChangePrompt, cleanSummary, numberParam, repoParam, summaryPrompt } from "../src/reviews.ts";
+import { CAPS, Reviews, askChangePrompt, cleanSummary, numberParam, repoParam, summaryPrompt, threadIdParam } from "../src/reviews.ts";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "reviews-"));
 let n = 0;
@@ -217,4 +217,214 @@ test("askChangePrompt: the reviewer's request on its line, where to make it, and
   assert.match(p, /don't change anything: reply there explaining why/);
   assert.match(askChangePrompt({ ...base, onLine: false, workroot: null, ticket: null }), /reply in the review \(https:[^)]*\): that line isn't in the diff/);
   assert.match(askChangePrompt({ ...base, workroot: null, ticket: null, commentUrl: null }), /never in the main checkout/);
+});
+
+// ---------------------------------------------------------------- review threads (GraphQL)
+
+const comment = (over: Record<string, any> = {}) => ({
+  id: "C1", author: { login: "kim", __typename: "User" }, body: "Why retry here?", createdAt: "2026-10-02T00:00:00Z",
+  url: "https://github.com/acme/api/pull/1#discussion_r1", state: "SUBMITTED", ...over,
+});
+const thread = (over: Record<string, any> = {}) => ({
+  id: "T1", isResolved: false, isOutdated: false, subjectType: "LINE", path: "src/http.ts", diffSide: "RIGHT",
+  line: 12, startLine: null, originalLine: 12, originalStartLine: null,
+  viewerCanResolve: true, viewerCanUnresolve: false, viewerCanReply: true, resolvedBy: null,
+  comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [comment()] }, ...over,
+});
+
+/** A fake gh for the thread reads and writes: answers GraphQL by its query text, and records every call. */
+function fakeThreadsGh(opts: { state?: string; heads?: string[]; pages?: any[][]; commentPages?: Record<string, any[][]>; owner?: any; post?: (body: any) => any } = {}) {
+  const calls: string[][] = [];
+  const posts: { args: string[]; input: any }[] = [];
+  const pages = opts.pages || [[thread()]];
+  let pageCalls = 0;
+  const field = (args: string[], name: string) => { const a = args.find((x) => x.startsWith(`${name}=`)); return a == null ? undefined : a.slice(name.length + 1); };
+  const gh = async (args: string[]) => {
+    calls.push(args);
+    assert.equal(args[0], "api");
+    assert.equal(args[1], "graphql");
+    const query = field(args, "query") || "";
+    if (query.includes("reviewThreads(")) {
+      const after = field(args, "after");
+      const i = after ? Number(after.replace("tc", "")) : 0;
+      const n = pageCalls++;
+      const headRefOid = opts.heads ? opts.heads[Math.min(n, opts.heads.length - 1)] : "abc123";
+      return { data: { repository: { pullRequest: { state: opts.state || "OPEN", headRefOid, reviewThreads: {
+        pageInfo: { hasNextPage: i + 1 < pages.length, endCursor: i + 1 < pages.length ? `tc${i + 1}` : null }, nodes: pages[i] } } } } };
+    }
+    if (query.includes("node(id:$id){... on PullRequestReviewThread{comments(")) {
+      const id = field(args, "id")!;
+      const cp = (opts.commentPages || {})[id] || [];
+      const after = field(args, "after")!;
+      const i = Number(after.replace(/^cc/, ""));
+      return { data: { node: { comments: { pageInfo: { hasNextPage: i + 1 < cp.length, endCursor: i + 1 < cp.length ? `cc${i + 1}` : null }, nodes: cp[i] } } } };
+    }
+    if (query.includes("pullRequest{number state repository{nameWithOwner}}")) {
+      const owner = opts.owner === undefined ? { pullRequest: { number: 1, state: "OPEN", repository: { nameWithOwner: "acme/api" } } } : opts.owner;
+      if (owner instanceof Error) throw owner;
+      return { data: { node: owner } };
+    }
+    throw new Error(`unexpected graphql ${query}`);
+  };
+  const ghPost = async (args: string[], input: string) => {
+    const body = JSON.parse(input);
+    posts.push({ args, input: body });
+    return (opts.post || (() => ({})))(body);
+  };
+  // Thread reads go through ghText (its buffer is large); the small ownership check through gh.
+  const textCalls: string[][] = [];
+  const ghText = async (args: string[]) => { textCalls.push(args); return JSON.stringify(await gh(args)); };
+  const r = new Reviews({ ledgerDir: ledger(), gh, ghText, ghPost, ask: async () => "x", codeHost: () => ({ kind: "github", orgs: ["acme"] }) });
+  return { r, calls, posts, textCalls };
+}
+
+test("threads: maps GitHub's review threads, bot authors included", async () => {
+  const f = fakeThreadsGh({ pages: [[
+    thread(),
+    thread({ id: "T2", diffSide: "LEFT", line: 7, originalLine: 7, isResolved: true, viewerCanResolve: false, viewerCanUnresolve: true, resolvedBy: { login: "sam" },
+      comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [comment({ id: "C2", author: { login: "copilot-pull-request-reviewer", __typename: "Bot" }, body: "Nit." })] } }),
+    thread({ id: "T3", subjectType: "FILE", line: null, originalLine: null, isOutdated: true, viewerCanReply: false,
+      comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [comment({ id: "C3", author: null, state: "PENDING" })] } }),
+  ]] });
+  const t = await f.r.threads("acme/api", 1);
+  assert.equal(t.open, true);
+  assert.equal(t.head, "abc123", "the head commit the line numbers refer to");
+  assert.deepEqual(t.threads[0], {
+    id: "T1", path: "src/http.ts", side: "RIGHT", line: 12, startLine: null, originalLine: 12, originalStartLine: null, subject: "LINE",
+    isResolved: false, isOutdated: false, canResolve: true, canUnresolve: false, canReply: true, resolvedBy: null,
+    comments: [{ id: "C1", author: "kim", authorIsBot: false, body: "Why retry here?", createdAt: "2026-10-02T00:00:00Z", url: "https://github.com/acme/api/pull/1#discussion_r1", pending: false }],
+  });
+  assert.deepEqual([t.threads[1].side, t.threads[1].isResolved, t.threads[1].canUnresolve, t.threads[1].resolvedBy], ["LEFT", true, true, "sam"]);
+  assert.deepEqual([t.threads[1].comments[0].author, t.threads[1].comments[0].authorIsBot], ["copilot-pull-request-reviewer", true]);
+  assert.deepEqual([t.threads[2].subject, t.threads[2].line, t.threads[2].isOutdated, t.threads[2].canReply], ["FILE", null, true, false]);
+  assert.deepEqual([t.threads[2].comments[0].author, t.threads[2].comments[0].pending], ["ghost", true]);
+  // The repo and number go as GraphQL variables.
+  const call = f.calls[0];
+  assert.ok(call.includes("owner=acme") && call.includes("name=api") && call.includes("number=1"));
+});
+
+test("threads: pages through threads, and through a thread's comments past the first page", async () => {
+  const long = thread({ id: "T5", comments: { pageInfo: { hasNextPage: true, endCursor: "cc0" }, nodes: [comment({ id: "C1" })] } });
+  const f = fakeThreadsGh({
+    pages: [[thread({ id: "T1" }), long], [thread({ id: "T9" })]],
+    commentPages: { T5: [[comment({ id: "C2" })], [comment({ id: "C3" })]] },
+  });
+  const t = await f.r.threads("acme/api", 1);
+  assert.deepEqual(t.threads.map((x) => x.id), ["T1", "T5", "T9"]);
+  assert.deepEqual(t.threads[1].comments.map((c) => c.id), ["C1", "C2", "C3"]);
+  assert.ok(f.calls.some((c) => c.includes("after=tc1")), "the second page of threads asks after the first's cursor");
+  assert.ok(f.calls.some((c) => c.includes("id=T5") && c.includes("after=cc0")));
+  // Small pages: bot comments can be large and one gh answer is capped at 4 MB.
+  const q = (c: string[]) => c.find((a) => a.startsWith("query=")) || "";
+  assert.match(q(f.calls[0]), /reviewThreads\(first:25,/);
+  assert.match(q(f.calls[0]), /comments\(first:20\)/);
+  assert.match(q(f.calls.find((c) => c.includes("id=T5"))!), /comments\(first:50,/);
+  assert.equal(f.textCalls.length, 4, "every thread read goes through ghText, whose buffer is large");
+});
+
+test("threads: a read makes at most 40 calls for more comments; later threads still come", async () => {
+  const many = (id: string) => thread({ id, comments: { pageInfo: { hasNextPage: true, endCursor: "cc0" }, nodes: [comment({ id: `${id}-0` })] } });
+  const pages = Array.from({ length: 60 }, (_, i) => [comment({ id: `p${i}` })]);
+  const f = fakeThreadsGh({ pages: [[many("T1")], [many("T2")]], commentPages: { T1: pages, T2: pages } });
+  const t = await f.r.threads("acme/api", 1);
+  assert.deepEqual(t.threads.map((x) => x.id), ["T1", "T2"], "the second page of threads is still read");
+  assert.equal(f.textCalls.length, 2 + 40);
+  assert.equal(t.threads[0].comments.length, 41);
+  assert.equal(t.threads[1].comments.length, 1);
+});
+
+test("threads: a push between two pages reads again from the start; one that keeps moving is 409", async () => {
+  const two = [[thread({ id: "T1" })], [thread({ id: "T2" })]];
+  const f = fakeThreadsGh({ pages: two, heads: ["old", "new", "new", "new"] });
+  const t = await f.r.threads("acme/api", 1);
+  assert.equal(t.head, "new");
+  assert.deepEqual(t.threads.map((x) => x.id), ["T1", "T2"], "the first read's page is dropped, not kept twice");
+  assert.equal(f.textCalls.length, 4);
+  const g = fakeThreadsGh({ pages: two, heads: ["a", "b", "c", "d"] });
+  await assert.rejects(g.r.threads("acme/api", 1), (e: any) => e.status === 409);
+});
+
+test("threads: a PR that isn't open has none", async () => {
+  const f = fakeThreadsGh({ state: "MERGED" });
+  assert.deepEqual(await f.r.threads("acme/api", 1), { open: false, threads: [] });
+});
+
+test("replyThread: checks the thread is this PR's, sends the id and body on stdin, and flags a pending reply", async () => {
+  const f = fakeThreadsGh({ post: (b) => ({ data: { addPullRequestReviewThreadReply: { comment: comment({ id: "C9", author: { login: "me", __typename: "User" }, body: b.variables.body, state: "PENDING" }) } } }) });
+  const c = await f.r.replyThread("acme/api", 1, "T1", "  Because the API flakes.  ");
+  assert.deepEqual(c, { id: "C9", author: "me", authorIsBot: false, body: "Because the API flakes.", createdAt: "2026-10-02T00:00:00Z", url: "https://github.com/acme/api/pull/1#discussion_r1", pending: true });
+  assert.ok(f.calls[0].includes("id=T1"), "the ownership check reads the thread by id");
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.posts[0].args, ["api", "graphql", "--input", "-"]);
+  assert.match(f.posts[0].input.query, /addPullRequestReviewThreadReply/);
+  assert.deepEqual(f.posts[0].input.variables, { threadId: "T1", body: "Because the API flakes." });
+  assert.ok(!f.posts[0].args.some((a) => a.includes("flakes")), "the body never goes on the command line");
+});
+
+test("replyThread: an empty reply is refused without calling GitHub; a long one is cut", async () => {
+  const f = fakeThreadsGh({ post: (b) => ({ data: { addPullRequestReviewThreadReply: { comment: comment({ body: b.variables.body }) } } }) });
+  await assert.rejects(f.r.replyThread("acme/api", 1, "T1", "   "), (e: any) => e.status === 400);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.calls.length, 0);
+  const c = await f.r.replyThread("acme/api", 1, "T1", "x".repeat(70_000));
+  assert.equal(c.body.length, 60_000);
+});
+
+test("resolveThread: resolve and reopen use their own mutations", async () => {
+  const f = fakeThreadsGh({ post: (b) => {
+    const resolved = /mutation[^{]*\{\s*resolveReviewThread/.test(b.query);
+    const key = resolved ? "resolveReviewThread" : "unresolveReviewThread";
+    return { data: { [key]: { thread: { id: "T1", isResolved: resolved, resolvedBy: resolved ? { login: "me" } : null, viewerCanResolve: !resolved, viewerCanUnresolve: resolved } } } };
+  } });
+  assert.deepEqual(await f.r.resolveThread("acme/api", 1, "T1", true), { id: "T1", isResolved: true, resolvedBy: "me", canResolve: false, canUnresolve: true });
+  assert.match(f.posts[0].input.query, /\bresolveReviewThread\b/);
+  assert.doesNotMatch(f.posts[0].input.query, /unresolveReviewThread/);
+  assert.deepEqual(f.posts[0].input.variables, { threadId: "T1" });
+  assert.deepEqual(f.posts[0].args, ["api", "graphql", "--input", "-"]);
+  assert.deepEqual(await f.r.resolveThread("acme/api", 1, "T1", false), { id: "T1", isResolved: false, resolvedBy: null, canResolve: true, canUnresolve: false });
+  assert.match(f.posts[1].input.query, /unresolveReviewThread/);
+});
+
+test("a thread on another PR, another repo or no thread at all is 404; nothing is written", async () => {
+  const other = [
+    { pullRequest: { number: 2, state: "OPEN", repository: { nameWithOwner: "acme/api" } } },
+    { pullRequest: { number: 1, state: "OPEN", repository: { nameWithOwner: "acme/web" } } },
+    null,
+    {},
+    new Error("GraphQL: Could not resolve to a node with the global id of 'T1'"),
+  ];
+  for (const owner of other) {
+    const f = fakeThreadsGh({ owner });
+    await assert.rejects(f.r.replyThread("acme/api", 1, "T1", "hi"), (e: any) => e.status === 404, JSON.stringify(owner));
+    await assert.rejects(f.r.resolveThread("acme/api", 1, "T1", true), (e: any) => e.status === 404);
+    assert.equal(f.posts.length, 0);
+  }
+  // The repo's name matches case-insensitively (GitHub's names do).
+  const f = fakeThreadsGh({ owner: { pullRequest: { number: 1, state: "OPEN", repository: { nameWithOwner: "Acme/API" } } }, post: () => ({ data: { resolveReviewThread: { thread: { id: "T1", isResolved: true, resolvedBy: null, viewerCanResolve: false, viewerCanUnresolve: true } } } }) });
+  assert.equal((await f.r.resolveThread("acme/api", 1, "T1", true)).isResolved, true);
+});
+
+test("a closed or merged PR's threads can't be replied to or resolved (409)", async () => {
+  const f = fakeThreadsGh({ owner: { pullRequest: { number: 1, state: "CLOSED", repository: { nameWithOwner: "acme/api" } } } });
+  await assert.rejects(f.r.replyThread("acme/api", 1, "T1", "hi"), (e: any) => e.status === 409);
+  await assert.rejects(f.r.resolveThread("acme/api", 1, "T1", true), (e: any) => e.status === 409);
+  assert.equal(f.posts.length, 0);
+});
+
+test("resolving without permission is 403 with a plain reason", async () => {
+  const f = fakeThreadsGh({ post: () => { throw new Error("me does not have permission to resolve this review thread."); } });
+  await assert.rejects(f.r.resolveThread("acme/api", 1, "T1", true), (e: any) => e.status === 403 && e.message === "Only the author or someone with write access can resolve this.");
+  const g = fakeThreadsGh({ post: () => ({ data: { unresolveReviewThread: null }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }) });
+  await assert.rejects(g.r.resolveThread("acme/api", 1, "T1", false), (e: any) => e.status === 403);
+});
+
+test("threadIdParam accepts GitHub node ids only", () => {
+  assert.equal(threadIdParam("PRRT_kwDOABCD12345"), "PRRT_kwDOABCD12345");
+  assert.equal(threadIdParam("MDIzOlB1bGxSZXF1ZXN0UmV2aWV3VGhyZWFkMTIz="), "MDIzOlB1bGxSZXF1ZXN0UmV2aWV3VGhyZWFkMTIz=");
+  assert.equal(threadIdParam(""), null);
+  assert.equal(threadIdParam("T1; rm -rf /"), null);
+  assert.equal(threadIdParam("a b"), null);
+  assert.equal(threadIdParam("x".repeat(201)), null);
+  assert.equal(threadIdParam(undefined), null);
+  assert.equal(threadIdParam({ id: "T1" }), null);
 });

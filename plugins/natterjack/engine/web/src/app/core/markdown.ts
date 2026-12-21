@@ -25,7 +25,9 @@ export function inlineMd(s: string, urls?: MdUrls): string {
   // Links may be written [text](url) or, as Linear does, [text](<url>). Relative links
   // (to another file in the same repo) keep their text and show the path on hover.
   // Bare http(s) URLs and <https://...> autolinks become links too.
-  const re = /!\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)|`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(<?(https?:[^)\s>]+)>?\)|(!?)\[\[([^\]]+)\]\]|\[([^\]]+)\]\(([^)\s:]+)\)|<(https?:\/\/[^\s>]+)>|\bhttps?:\/\/[^\s<>"'`]+/g;
+  // Bracketed text stops at the next "[" and is bounded ({…,1000}): otherwise a run of unclosed "["
+  // or "![" scans to the end from each one, and text from others (PR comments) could take seconds.
+  const re = /!\[([^[\]]{0,1000})\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)|`([^`]+)`|\*\*([^*]+)\*\*|\[([^[\]]{1,1000})\]\(<?(https?:[^)\s>]+)>?\)|(!?)\[\[([^[\]]{1,1000})\]\]|\[([^[\]]{1,1000})\]\(([^)\s:]+)\)|<(https?:\/\/[^\s>]{1,2000})>|\bhttps?:\/\/[^\s<>"'`]+/g;
   let out = '', last = 0, m: RegExpExecArray | null;
   while ((m = re.exec(s))) {
     if (m[2] != null && !urls) { re.lastIndex = m.index + 1; continue; } // no image support: read on as text

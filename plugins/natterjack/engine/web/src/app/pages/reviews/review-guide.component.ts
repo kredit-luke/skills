@@ -1,17 +1,21 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import type { DiffFile, DiffHunk, GuidePoint, ReviewDiff, ReviewGuide, ReviewLocate, ReviewPrDetail, ReviewRelated, ReviewSubmitted, RunMeta, SecurityReview } from '../../../../../shared/api';
+import type { DiffFile, DiffHunk, DiffLine, GuidePoint, ReviewDiff, ReviewGuide, ReviewLocate, ReviewPrDetail, ReviewRelated, ReviewSubmitted, ReviewThread, ReviewThreads, RunMeta, SecurityReview } from '../../../../../shared/api';
 import { RouterLink } from '@angular/router';
 import { guideLink } from '../factory/factory.util';
 import { ApiService } from '../../core/api.service';
 import { ToastService } from '../../core/toast.service';
 import { ReviewActionsComponent } from './review-actions.component';
 import { OpenInMenuComponent } from './open-in-menu.component';
+import { ReviewThreadComponent } from './review-thread.component';
 import { type OpenInTarget, localLine, locateQuery, menuItems, oldSideLine } from './open-in.util';
 import { type DraftComment, type HunkGroup, draftsKey, groupHunks, hunkLabel, lineKey, noHunkLabel, progressKey } from './review-guide.util';
+import { lineLabel, placeThreads, rowKey, threadsForDiff, threadsWaiting } from './review-threads.util';
 
 /** How often an open guided review checks whether the PR has new commits. */
 const REFRESH_MS = 30_000;
+/** How often an open guided review reads the PR's review threads again (while the tab is visible). */
+const THREADS_MS = 60_000;
 
 /** The guide's chapters, in reading order; each can be ticked off as read. */
 const CHAPTERS = ['intent', 'core', 'consequences', 'supporting', 'risk', 'security', 'questions'] as const;
@@ -30,10 +34,15 @@ type Chapter = typeof CHAPTERS[number];
  * A file's name and a line's numbers open a menu to read that file in Explore, in VS Code or on
  * GitHub at that line; the server picks the local copy (a worktree on the PR's branch, else the
  * main checkout) and the menu says which one opens.
+ *
+ * The PR's GitHub review threads show under the lines they're on (deleted lines included), with
+ * reply and resolve; outdated and file-level ones, and those whose line isn't shown, are listed
+ * above the diff. They're read live: on load, on new commits, after the person's own posts, and
+ * every minute while the tab is visible.
  */
 @Component({
   selector: 'dash-review-guide',
-  imports: [FormsModule, RouterLink, ReviewActionsComponent, OpenInMenuComponent],
+  imports: [FormsModule, RouterLink, ReviewActionsComponent, OpenInMenuComponent, ReviewThreadComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="head">
@@ -150,6 +159,23 @@ type Chapter = typeof CHAPTERS[number];
         @else if (!diff()) { <div class="panel empty">Loading the diff…</div> }
         @else {
           @if (diff()!.truncated) { <div class="warn-note">This diff is too big to show all of it here. Open it on GitHub for the rest.</div> }
+          @if (threadsErr()) { <div class="warn-note">Couldn't read the PR's comment threads: {{ threadsErr() }}</div> }
+          @if (threadsWaiting()) { <div class="warn-note">The PR has new commits: its {{ threadsWaiting() }} comment thread(s) show once the new diff loads.</div> }
+          @if (placed().elsewhere.length) {
+            <details class="grp panel elsewhere">
+              <summary><b>Outdated and file comments</b> <span class="faint">({{ placed().elsewhere.length }})</span></summary>
+              @for (t of placed().elsewhere; track t.id) {
+                <details class="ot">
+                  <summary><span class="mono">{{ lineLabel(t) }}</span>
+                    @if (t.isOutdated) { <span class="tag amber">outdated</span> } @else if (t.subject === 'FILE') { <span class="tag">file</span> }
+                    @if (t.isResolved) { <span class="tag good">resolved</span> }
+                    <span class="faint">{{ t.comments.length }} {{ t.comments.length === 1 ? 'comment' : 'comments' }}@if (t.comments[0]; as c) { · {{ c.author }} }</span>
+                  </summary>
+                  <dash-review-thread [thread]="t" [repo]="repo()" [number]="number()" [viewer]="viewer()" (changed)="refreshThreads()" />
+                </details>
+              }
+            </details>
+          }
           @for (g of groups(); track g.tag) {
             <details class="grp panel" [open]="g.open">
               <summary><b>{{ g.label }}</b> <span class="faint">{{ g.hunks.length }} {{ g.hunks.length === 1 ? 'hunk' : 'hunks' }}</span></summary>
@@ -159,6 +185,9 @@ type Chapter = typeof CHAPTERS[number];
                   <table class="code"><tbody>
                     @for (l of p.hunk.lines; track $index) {
                       <tr [class.ad]="l.t === '+'" [class.rm]="l.t === '-'"><td class="n">@if (l.old != null) { <button class="ln oi-trigger" type="button" aria-haspopup="menu" [attr.aria-label]="'Open ' + p.file.path + (l.new == null ? ', deleted line ' : ', old line ') + l.old" title="Open in Explore, VS Code or on GitHub" (click)="openIn($event, p.file, p.hunk, $index)">{{ l.old }}</button> }</td><td class="n">@if (l.new != null) { <button class="cm" type="button" (click)="compose(p.file.path, l.new)" [attr.aria-label]="'Comment on line ' + l.new" title="Comment on this line">+</button><button class="ln oi-trigger" type="button" aria-haspopup="menu" [attr.aria-label]="'Open ' + p.file.path + ' at line ' + l.new" title="Open in Explore, VS Code or on GitHub" (click)="openIn($event, p.file, p.hunk, $index)">{{ l.new }}</button> }</td><td class="t">{{ l.t === ' ' ? ' ' : l.t }}{{ l.text }}</td></tr>
+                      @for (t of threadsAt(p.file.path, l); track t.id) {
+                        <tr class="note thread"><td colspan="3"><dash-review-thread [thread]="t" [repo]="repo()" [number]="number()" [viewer]="viewer()" (changed)="refreshThreads()" /></td></tr>
+                      }
                       @if (l.new != null) {
                         @for (c of draftsAt(p.file.path, l.new); track $index) {
                           <tr class="note"><td colspan="3"><div class="draft"><span class="faint">Draft</span> {{ c.body }} <button class="linkish" type="button" (click)="removeDraft(c)">Remove</button></div></td></tr>
@@ -252,6 +281,10 @@ type Chapter = typeof CHAPTERS[number];
     .moved { color: var(--green); }
     .related { margin-top: 6px; font-size: 12.5px; color: var(--ink-soft); }
     .drafts .warn { color: var(--yellow); font-size: 12.5px; }
+    .elsewhere > summary .faint { margin-left: 4px; }
+    .ot { border-top: 1px solid var(--line-soft); }
+    .ot > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 14px; cursor: pointer; font-size: 12.5px; }
+    .ot > dash-review-thread { margin: 0 14px 10px; }
   `],
 })
 export class ReviewGuideComponent {
@@ -329,6 +362,18 @@ export class ReviewGuideComponent {
     return d && f && f.sha === d.sha ? null : "Waiting for this commit's diff to load.";
   });
   readonly isMine = computed(() => { const v = this.viewer(); const d = this.detail(); return !!v && !!d && d.author === v; });
+  /** The PR's review threads on GitHub (null until read). */
+  readonly threads = signal<ReviewThreads | null>(null);
+  readonly threadsErr = signal<string | null>(null);
+  /** Each thread on its diff row, or in the list above the diff. */
+  readonly placed = computed(() => placeThreads(this.diff()?.files || [], threadsForDiff(this.diff(), this.threads())));
+  /** Threads hidden because they're for a newer commit than the diff on screen. */
+  readonly threadsWaiting = computed(() => threadsWaiting(this.diff(), this.threads()));
+  /** Each thread read gets a number;only the newest one started may show (reads overlap: timer, own writes). */
+  private threadsSeq = 0;
+  /** Thread reads still running. */
+  private threadsReading = 0;
+  lineLabel = lineLabel;
   readonly doneCount = computed(() => CHAPTERS.filter((c) => this.done()[c]).length);
 
   constructor() {
@@ -343,7 +388,10 @@ export class ReviewGuideComponent {
     effect(() => { this.diff(); untracked(() => this.menu.set(null)); });
     // New commits (a push, or an agent's change): reload the diff, guide and security review for them.
     const timer = setInterval(() => { void this.checkHead(); }, REFRESH_MS);
-    inject(DestroyRef).onDestroy(() => { clearInterval(timer); if (this.movedTimer) clearTimeout(this.movedTimer); });
+    // Threads change without commits (a reply, a resolve on GitHub): read them again now and then.
+    // A tick while a read is still running (a PR with many threads) is skipped, so reads never pile up.
+    const threadsTimer = setInterval(() => { if (!document.hidden && this.diff() && !this.threadsReading) void this.refreshThreads(); }, THREADS_MS);
+    inject(DestroyRef).onDestroy(() => { clearInterval(timer); clearInterval(threadsTimer); if (this.movedTimer) clearTimeout(this.movedTimer); });
   }
 
   key = lineKey;
@@ -383,6 +431,31 @@ export class ReviewGuideComponent {
   /** Another PR of the ticket, as this page's own query (repo, n, guided). */
   relLink(p: { url: string; state: string | null }) { return guideLink({ url: p.url, state: null }); }
   draftsAt(path: string, line: number): DraftComment[] { return this.drafts().filter((d) => d.path === path && d.line === line); }
+  threadsAt(path: string, l: DiffLine): ReviewThread[] { return this.placed().at.get(rowKey(path, l)) || []; }
+
+  /** Reads the PR's review threads again (after the person's own post, a thread's change, or on the timer). */
+  async refreshThreads(): Promise<void> { await this.loadThreads(this.gen, false); }
+
+  /**
+   * Reads the threads for load `gen`. An answer for an older load, or from a read that a newer one
+   * started after, is dropped (a slow read mustn't undo a resolve or a reply); a failed read keeps what's shown.
+   * Threads read at a newer head than the diff on screen (a push the 30 s head check hasn't seen yet)
+   * don't show against the old lines: a read outside load() then reloads for the new commit at once.
+   */
+  private async loadThreads(gen: number, fromLoad: boolean): Promise<void> {
+    const seq = ++this.threadsSeq;
+    const current = () => gen === this.gen && seq === this.threadsSeq;
+    this.threadsReading++;
+    try {
+      const t = await this.api.get<ReviewThreads>(`/api/reviews/threads?repo=${encodeURIComponent(this.repo())}&number=${this.number()}`);
+      if (!current()) return;
+      this.threads.set(t); this.threadsErr.set(null);
+      const shown = this.diff()?.sha;
+      // Not after a failed diff read: the note says what's going on, and reloading on every read would loop.
+      if (!fromLoad && t.head && shown && t.head !== shown && !this.diffErr()) void this.checkHead();
+    } catch (e) { if (current()) this.threadsErr.set((e as Error).message); }
+    finally { this.threadsReading--; }
+  }
 
   compose(path: string, line: number): void {
     const k = lineKey(path, line);
@@ -415,6 +488,7 @@ export class ReviewGuideComponent {
       const comments = batch.map(({ path, line, body }) => ({ path, line, body }));
       const r = await this.api.post<ReviewSubmitted>('/api/reviews/submit', { repo: this.repo(), number: this.number(), event: 'COMMENT', body: '', sha, comments });
       this.saveDrafts(this.drafts().filter((d) => !batch.includes(d)));
+      void this.refreshThreads();
       this.toast.show(`Posted ${r.comments} line ${r.comments === 1 ? 'comment' : 'comments'}${r.movedToBody ? ` (${r.movedToBody} in the review's text: their lines aren't in the diff)` : ''}.`);
     } catch (e) { this.toast.error(`Couldn't post: ${(e as Error).message}`); }
     finally { this.posting.set(false); }
@@ -435,6 +509,7 @@ export class ReviewGuideComponent {
       const r = await this.api.post<{ run: RunMeta | null; launchError: string | null }>('/api/reviews/ask-change', { repo: this.repo(), number: this.number(), sha, path, line, body });
       this.composeText = '';
       this.composing.set(null);
+      void this.refreshThreads();
       if (r.run) this.toast.show(`Comment posted; a run is making the change (Activity → ${r.run.label || r.run.id}). This page picks up its push.`);
       else this.toast.error(`Comment posted, but no run started: ${r.launchError}`);
     } catch (e) { this.toast.error(`Couldn't ask: ${(e as Error).message}`); }
@@ -490,14 +565,15 @@ export class ReviewGuideComponent {
     if (!refresh) {
       this.related.set(null);
       this.api.get<ReviewRelated | null>(`/api/reviews/related?repo=${encodeURIComponent(repo)}&number=${n}`).then((r) => { if (gen === this.gen) this.related.set(r); }).catch(() => {});
-      for (const s of [this.detail, this.diff, this.guide, this.security]) (s as any).set(null);
+      for (const s of [this.detail, this.diff, this.guide, this.security, this.threads]) (s as any).set(null);
       this.done.set({});
       this.loadDrafts();
     }
     // A guide or security review being written was for the old load: its result is dropped, so it stops "writing".
     this.makingGuide.set(false); this.makingSec.set(false);
-    this.diffErr.set(null); this.guideErr.set(null); this.secErr.set(null);
+    this.diffErr.set(null); this.guideErr.set(null); this.secErr.set(null); this.threadsErr.set(null);
     const q = `repo=${encodeURIComponent(repo)}&number=${n}`;
+    void this.loadThreads(gen, true);
     this.api.get<ReviewPrDetail>(`/api/reviews/pr?${q}`).then((d) => { if (gen === this.gen) { this.detail.set(d); this.loadProgress(d.sha); } }).catch(() => {});
     // On a refresh, the new commit's (or none yet) replaces the old one when it arrives.
     // A failed read on a refresh clears the old commit's result rather than leaving it against new code.
