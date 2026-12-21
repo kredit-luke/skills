@@ -4,7 +4,7 @@ import { DomSanitizer, type SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute, Router } from '@angular/router';
 import type { ExploreEntry, ExploreFile, ExploreListResponse, ExploreSaveRequest, ExploreSaveResponse } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
-import { ancestors, baseName, dirOf, joinRel, languageOf, previewOf, rawUrl } from '../../core/explore-paths';
+import { ancestors, baseName, dirOf, joinRel, languageOf, lineParam, previewOf, rawUrl } from '../../core/explore-paths';
 import { renderMd } from '../../core/markdown';
 import { ToastService } from '../../core/toast.service';
 import { TrustedHtmlPipe } from '../../core/trusted-html.pipe';
@@ -18,7 +18,7 @@ interface Row { entry: ExploreEntry; path: string; depth: number }
 /**
  * Explore: browse the workspace, read files with syntax highlighting, preview
  * markdown / HTML / images, and edit text files in place.
- * Route: /explore?path=<workspace-relative file>.
+ * Route: /explore?path=<workspace-relative file>[&line=<n>] (line: marked and scrolled to, in the code view).
  */
 @Component({
   selector: 'dash-explore',
@@ -96,7 +96,7 @@ interface Row { entry: ExploreEntry; path: string; depth: number }
             } @else if (tab() === 'preview' && preview() === 'image') {
               <div class="img"><img [src]="imgUrl()" [alt]="fileName()"></div>
             } @else if (hasText()) {
-              <dash-code-editor class="code" [doc]="doc()!" [readOnly]="!editing()" (changed)="buffer.set($event)" (save)="saveFile()" />
+              <dash-code-editor class="code" [doc]="doc()!" [readOnly]="!editing()" [line]="line()" (changed)="buffer.set($event)" (save)="saveFile()" />
             } @else {
               <div class="empty">{{ file()!.readOnlyReason }} ({{ size(file()!.size) }})</div>
             }
@@ -132,6 +132,8 @@ export class ExploreComponent {
 
   private readonly query = toSignal(this.route.queryParamMap);
   readonly filePath = computed(() => this.query()?.get('path') || '');
+  /** ?line=: a line to mark and scroll to (a review's "Open in Explore"); anything but a positive whole number is ignored. */
+  readonly line = computed(() => lineParam(this.query()?.get('line')));
 
   // Tree: folder path → its entries, and which folders are open.
   readonly children = signal<Map<string, ExploreEntry[]>>(new Map());
@@ -247,7 +249,9 @@ export class ExploreComponent {
       const f = await this.api.get<ExploreFile>('/api/explore/file?path=' + encodeURIComponent(p));
       if (n !== this.loads) return;
       this.show(f);
-      this.tab.set(this.preview() && (this.preview() !== 'html' || f.content == null) ? 'preview' : 'code');
+      // A line to show means the code, even for a file that would open on its preview.
+      const preview = !!this.preview() && (this.preview() !== 'html' || f.content == null);
+      this.tab.set(preview && !(this.line() != null && f.content != null) ? 'preview' : 'code');
     } catch (e) {
       if (n === this.loads) this.fileError.set((e as Error).message);
     }
@@ -258,7 +262,7 @@ export class ExploreComponent {
     this.buffer.set(f.content ?? '');
     this.saveEol.set(f.saveEol);
     this.conflict.set(false);
-    if (f.content != null) this.doc.set({ key: f.path + '@' + f.mtimeMs + '#' + this.loads, text: f.content, lang: languageOf(f.path) });
+    if (f.content != null) this.doc.set({ key: f.path + '@' + f.mtimeMs + '#' + this.loads, id: f.path, text: f.content, lang: languageOf(f.path) });
   }
 
   reload(): void {

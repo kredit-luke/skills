@@ -35,6 +35,12 @@ export function joinRel(dir: string, href: string): string | null {
   return out.join('/');
 }
 
+/** Explore's ?line=: a positive whole number (up to ten million), else null. */
+export function lineParam(v: string | null | undefined): number | null {
+  if (!v || !/^[1-9]\d{0,7}$/.test(v)) return null;
+  return Number(v);
+}
+
 /** The URL that serves a workspace file's bytes. */
 export function rawUrl(rel: string): string {
   return '/api/explore/raw/' + rel.split('/').map(encodeURIComponent).join('/');

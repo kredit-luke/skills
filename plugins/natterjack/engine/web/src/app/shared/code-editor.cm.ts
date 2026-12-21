@@ -5,8 +5,8 @@
 import { basicSetup } from 'codemirror';
 import { indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, type StreamParser } from '@codemirror/language';
-import { Compartment, EditorState, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, keymap } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import type { ExploreLang } from '../core/explore-paths';
 
@@ -14,6 +14,29 @@ export { EditorView };
 
 export const readOnly = new Compartment();
 export const readOnlyExt = (ro: boolean): Extension => [EditorState.readOnly.of(ro), EditorView.editable.of(!ro)];
+
+/**
+ * One marked line (Explore's ?line=, opened from a review). A state field rather than a
+ * fixed decoration set, so the mark follows the line through edits.
+ */
+const setMark = StateEffect.define<number | null>();
+const markDeco = Decoration.line({ class: 'cm-marked' });
+const markField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) if (e.is(setMark)) deco = e.value == null ? Decoration.none : Decoration.set([markDeco.range(e.value)]);
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/** Mark line n (clamped to the document) and scroll it to the middle; null clears the mark. */
+export function revealLine(view: EditorView, n: number | null): void {
+  if (n == null || !Number.isInteger(n) || n < 1) { view.dispatch({ effects: setMark.of(null) }); return; }
+  const line = view.state.doc.line(Math.min(n, view.state.doc.lines));
+  view.dispatch({ effects: [setMark.of(line.from), EditorView.scrollIntoView(line.from, { y: 'center' })] });
+}
 
 const legacy = async (load: () => Promise<StreamParser<unknown>>) => StreamLanguage.define(await load());
 
@@ -72,6 +95,7 @@ const theme = EditorView.theme({
   '.cm-activeLineGutter': { backgroundColor: 'rgba(31, 95, 168, .08)' },
   '&.cm-focused': { outline: 'none' },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': { backgroundColor: '#cfdcf5 !important' },
+  '.cm-marked': { backgroundColor: 'rgba(240, 180, 0, .22)', boxShadow: 'inset 3px 0 0 #d49a00' },
 });
 
 export function createState(text: string, lang: Extension, ro: boolean, on: { changed(text: string): void; save(): void }, wrap = false): EditorState {
@@ -84,6 +108,7 @@ export function createState(text: string, lang: Extension, ro: boolean, on: { ch
       theme,
       lang,
       readOnly.of(readOnlyExt(ro)),
+      markField,
       EditorView.updateListener.of((u) => { if (u.docChanged) on.changed(u.state.doc.toString()); }),
       ...(wrap ? [EditorView.lineWrapping] : []),
     ],

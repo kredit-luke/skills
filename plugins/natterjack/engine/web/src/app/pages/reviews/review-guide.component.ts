@@ -1,11 +1,13 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import type { GuidePoint, ReviewDiff, ReviewGuide, ReviewPrDetail, ReviewRelated, ReviewSubmitted, RunMeta, SecurityReview } from '../../../../../shared/api';
+import type { DiffFile, DiffHunk, GuidePoint, ReviewDiff, ReviewGuide, ReviewLocate, ReviewPrDetail, ReviewRelated, ReviewSubmitted, RunMeta, SecurityReview } from '../../../../../shared/api';
 import { RouterLink } from '@angular/router';
 import { guideLink } from '../factory/factory.util';
 import { ApiService } from '../../core/api.service';
 import { ToastService } from '../../core/toast.service';
 import { ReviewActionsComponent } from './review-actions.component';
+import { OpenInMenuComponent } from './open-in-menu.component';
+import { type OpenInTarget, localLine, locateQuery, menuItems, oldSideLine } from './open-in.util';
 import { type DraftComment, type HunkGroup, draftsKey, groupHunks, hunkLabel, lineKey, noHunkLabel, progressKey } from './review-guide.util';
 
 /** How often an open guided review checks whether the PR has new commits. */
@@ -24,10 +26,14 @@ type Chapter = typeof CHAPTERS[number];
  * A line of the diff can take a comment: drafts are kept in this browser until posted together as
  * one review, and "Ask agent to change this" posts one and starts a run that makes the change on
  * the PR's branch. When the PR gets new commits (that run's push, say), the page reloads them.
+ *
+ * A file's name and a line's numbers open a menu to read that file in Explore, in VS Code or on
+ * GitHub at that line; the server picks the local copy (a worktree on the PR's branch, else the
+ * main checkout) and the menu says which one opens.
  */
 @Component({
   selector: 'dash-review-guide',
-  imports: [FormsModule, RouterLink, ReviewActionsComponent],
+  imports: [FormsModule, RouterLink, ReviewActionsComponent, OpenInMenuComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="head">
@@ -149,10 +155,10 @@ type Chapter = typeof CHAPTERS[number];
               <summary><b>{{ g.label }}</b> <span class="faint">{{ g.hunks.length }} {{ g.hunks.length === 1 ? 'hunk' : 'hunks' }}</span></summary>
               @for (p of g.hunks; track p.hunk.id) {
                 <div class="hunk" [id]="'hunk-' + p.hunk.id" [class.lit]="lit() === p.hunk.id">
-                  <div class="fh"><span class="mono">{{ p.file.path }}</span>@if (p.file.status !== 'modified') { <span class="tag">{{ p.file.status }}</span> }<span class="hh mono">{{ p.hunk.header }}</span></div>
+                  <div class="fh"><button class="fn mono oi-trigger" type="button" aria-haspopup="menu" title="Open in Explore, VS Code or on GitHub" (click)="openIn($event, p.file)">{{ p.file.path }}</button>@if (p.file.status !== 'modified') { <span class="tag">{{ p.file.status }}</span> }<span class="hh mono">{{ p.hunk.header }}</span></div>
                   <table class="code"><tbody>
                     @for (l of p.hunk.lines; track $index) {
-                      <tr [class.ad]="l.t === '+'" [class.rm]="l.t === '-'"><td class="n">{{ l.old ?? '' }}</td><td class="n">@if (l.new != null) { <button class="cm" type="button" (click)="compose(p.file.path, l.new)" [attr.aria-label]="'Comment on line ' + l.new" title="Comment on this line">+</button> }{{ l.new ?? '' }}</td><td class="t">{{ l.t === ' ' ? ' ' : l.t }}{{ l.text }}</td></tr>
+                      <tr [class.ad]="l.t === '+'" [class.rm]="l.t === '-'"><td class="n">@if (l.old != null) { <button class="ln oi-trigger" type="button" aria-haspopup="menu" [attr.aria-label]="'Open ' + p.file.path + (l.new == null ? ', deleted line ' : ', old line ') + l.old" title="Open in Explore, VS Code or on GitHub" (click)="openIn($event, p.file, p.hunk, $index)">{{ l.old }}</button> }</td><td class="n">@if (l.new != null) { <button class="cm" type="button" (click)="compose(p.file.path, l.new)" [attr.aria-label]="'Comment on line ' + l.new" title="Comment on this line">+</button><button class="ln oi-trigger" type="button" aria-haspopup="menu" [attr.aria-label]="'Open ' + p.file.path + ' at line ' + l.new" title="Open in Explore, VS Code or on GitHub" (click)="openIn($event, p.file, p.hunk, $index)">{{ l.new }}</button> }</td><td class="t">{{ l.t === ' ' ? ' ' : l.t }}{{ l.text }}</td></tr>
                       @if (l.new != null) {
                         @for (c of draftsAt(p.file.path, l.new); track $index) {
                           <tr class="note"><td colspan="3"><div class="draft"><span class="faint">Draft</span> {{ c.body }} <button class="linkish" type="button" (click)="removeDraft(c)">Remove</button></div></td></tr>
@@ -182,6 +188,9 @@ type Chapter = typeof CHAPTERS[number];
         }
       </section>
     </div>
+    @if (menu(); as m) {
+      <dash-open-in-menu [items]="menuItems()" [title]="m.title" [trigger]="m.trigger" (closed)="menu.set(null)" />
+    }
   `,
   styles: [`
     .head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
@@ -229,7 +238,11 @@ type Chapter = typeof CHAPTERS[number];
     .code tr.ad { background: var(--green-bg); }
     .code tr.rm { background: var(--red-bg); }
     .code td.n { position: relative; }
-    .cm { position: absolute; left: -2px; top: 0; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: var(--accent, #2563eb); color: #fff; font-size: 12px; line-height: 16px; cursor: pointer; opacity: 0; }
+    .ln, .fn { all: unset; cursor: pointer; border-radius: 3px; }
+    .ln:hover, .fn:hover { color: var(--brand-700); text-decoration: underline; }
+    .ln:focus-visible, .fn:focus-visible { outline: 2px solid var(--brand-700); outline-offset: 1px; }
+    .fn { font-family: var(--font-mono); overflow-wrap: anywhere; }
+    .cm { z-index: 1; position: absolute; left: -2px; top: 0; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: var(--accent, #2563eb); color: #fff; font-size: 12px; line-height: 16px; cursor: pointer; opacity: 0; }
     .code tr:hover .cm, .cm:focus-visible { opacity: 1; }
     .code tr.note td { padding: 6px 10px; background: var(--paper-2); white-space: normal; }
     .composer textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 12.5px; }
@@ -286,6 +299,24 @@ export class ReviewGuideComponent {
   readonly staleDrafts = computed(() => { const sha = this.diff()?.sha; return sha ? this.drafts().filter((d) => d.sha !== sha).length : 0; });
   private movedTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly toast = inject(ToastService);
+
+  /** The open "open this file" menu: what it's for and the button it came from (id: which opening it is). */
+  readonly menu = signal<{ id: number; trigger: HTMLElement; target: Omit<OpenInTarget, 'prUrl'>; title: string } | null>(null);
+  private menuSeq = 0;
+  /** Where the open menu's file is (GET /api/reviews/locate), asked again each time a menu opens; null while asked. */
+  private readonly located = signal<{ id: number; locate: ReviewLocate | null; error: string | null } | null>(null);
+  /** What locate needs from the PR's details (its branch, from a fork or not): a new value only when those change. */
+  private readonly prRef = computed(() => { const d = this.detail(); return d ? JSON.stringify([d.head, d.cross]) : null; });
+  readonly menuItems = computed(() => {
+    const m = this.menu();
+    if (!m) return [];
+    const at = this.located();
+    const hit = at && at.id === m.id ? at : null;
+    const d = this.detail();
+    // The PR's page (for a deleted line on GitHub) arrives with the PR's details.
+    const target: OpenInTarget = { ...m.target, prUrl: d?.url || `https://github.com/${m.target.repo}/pull/${this.number()}` };
+    return menuItems(hit?.locate ?? null, target, d ? hit?.error ?? null : 'Loading the pull request…');
+  });
   private gen = 0;
 
   readonly groups = computed<HunkGroup[]>(() => groupHunks(this.diff()?.files || [], this.guide()));
@@ -302,12 +333,53 @@ export class ReviewGuideComponent {
 
   constructor() {
     effect(() => { this.load(this.repo(), this.number()); });
+    // An open menu asks where its file is once the PR's details (its branch) are in; every opening asks
+    // again (the server keeps git's answers ~10 s), so a worktree made or switched since shows up.
+    effect(() => {
+      const m = this.menu();
+      if (m && this.prRef()) untracked(() => { void this.locate(m); });
+    });
+    // A new diff (new commits, or another PR) redraws the lines: a menu open on the old one closes.
+    effect(() => { this.diff(); untracked(() => this.menu.set(null)); });
     // New commits (a push, or an agent's change): reload the diff, guide and security review for them.
     const timer = setInterval(() => { void this.checkHead(); }, REFRESH_MS);
     inject(DestroyRef).onDestroy(() => { clearInterval(timer); if (this.movedTimer) clearTimeout(this.movedTimer); });
   }
 
   key = lineKey;
+
+  /**
+   * Opens the menu for a file (its name) or one of a hunk's lines (hunk.lines[i]); a second click on
+   * the same button closes it. Both sides' line numbers go along: a copy on the PR's branch opens at
+   * the new one (a deleted line: the nearest line of the PR's version), the main checkout's copy at
+   * the old one (an added line: the line before it). A deleted line opens the PR's files on GitHub.
+   */
+  openIn(ev: Event, file: DiffFile, hunk: DiffHunk | null = null, i = -1): void {
+    const trigger = ev.currentTarget as HTMLElement;
+    if (this.menu()?.trigger === trigger) { this.menu.set(null); return; }
+    const sha = this.diff()?.sha;
+    if (!sha) return;
+    const l = hunk ? hunk.lines[i] ?? null : null;
+    const deleted = l ? l.new == null : file.status === 'deleted';
+    const target = {
+      hosted: this.api.hosted(), repo: this.repo(), sha, path: file.path, oldPath: file.oldPath, deleted,
+      line: hunk ? localLine(hunk.lines, i) : null, oldLine: hunk ? oldSideLine(hunk.lines, i, hunk.oldStart) : null,
+    };
+    const shown = l ? (l.new ?? l.old) : null;
+    this.menu.set({ id: ++this.menuSeq, trigger, target, title: file.path + (shown != null ? ':' + shown : '') });
+  }
+
+  /** Asks the server for the open menu's file's local copy; an answer for a menu since closed or moved is dropped. */
+  private async locate(m: { id: number; target: { sha: string; path: string; oldPath: string | null } }): Promise<void> {
+    const d = this.detail();
+    if (!d) return;
+    const set = (locate: ReviewLocate | null, error: string | null) => { if (this.menu()?.id === m.id) this.located.set({ id: m.id, locate, error }); };
+    set(null, null);
+    try {
+      const q = locateQuery({ repo: this.repo(), branch: d.head, cross: d.cross, sha: m.target.sha, path: m.target.path, oldPath: m.target.oldPath });
+      set(await this.api.get<ReviewLocate>(`/api/reviews/locate?${q}`), null);
+    } catch (e) { set(null, (e as Error).message); }
+  }
   /** Another PR of the ticket, as this page's own query (repo, n, guided). */
   relLink(p: { url: string; state: string | null }) { return guideLink({ url: p.url, state: null }); }
   draftsAt(path: string, line: number): DraftComment[] { return this.drafts().filter((d) => d.path === path && d.line === line); }
