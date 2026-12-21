@@ -2,8 +2,8 @@ import type { AgentFinding, ReviewEvent, ReviewSubmit, ReviewSubmitted } from '.
 import { commentBody } from './agent-review.util';
 import type { DraftComment } from './review-guide.util';
 
-/** A picked agent finding, to post with the review: its text as edited, the agent, and the commit its review was of. */
-export interface FindingPick { finding: AgentFinding; text: string; agentLabel: string; sha: string }
+/** A picked agent finding, to post with the review: its text as edited, the agent, the commit its review was of, and that review (reviewKey). */
+export interface FindingPick { finding: AgentFinding; text: string; agentLabel: string; sha: string; review: string }
 
 /** The most line comments one review sends; the rest wait for the next one. */
 export const MAX_COMMENTS = 100;

@@ -3,7 +3,7 @@ import { FormsModule } from '@angular/forms';
 import type { AgentFinding, AgentId, AgentReview } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { relTime } from '../../core/util';
-import { groupFindings, initialPicks, placeOf } from './agent-review.util';
+import { groupFindings, initialPicks, placeOf, postedIn, postedKey, reviewKey } from './agent-review.util';
 import type { FindingPick } from './your-review.util';
 
 /**
@@ -114,7 +114,7 @@ export class AgentReviewComponent {
   readonly picks = computed<FindingPick[]>(() => {
     const r = this.review();
     if (!r) return [];
-    return r.findings.filter((f) => this.picked().has(f.id) && !this.posted().has(f.id)).map((f) => ({ finding: f, text: this.textOf(f), agentLabel: r.agentLabel, sha: r.sha }));
+    return r.findings.filter((f) => this.picked().has(f.id) && !this.posted().has(f.id)).map((f) => ({ finding: f, text: this.textOf(f), agentLabel: r.agentLabel, sha: r.sha, review: reviewKey(r) }));
   });
   readonly pickCount = computed(() => this.picks().length);
 
@@ -140,7 +140,11 @@ export class AgentReviewComponent {
   private show(r: AgentReview | null): void {
     this.review.set(r);
     this.picked.set(initialPicks(r?.findings || []));
-    this.posted.set(new Set());
+    // Findings already posted from this review (in an earlier visit too) stay posted: never sent twice.
+    let posted = new Set<string>();
+    if (r) { try { posted = postedIn(localStorage.getItem(postedKey(this.repo(), this.number())), reviewKey(r)); } catch {} }
+    this.posted.set(posted);
+    this.picked.update((s) => new Set([...s].filter((id) => !posted.has(id))));
     this.edits.set({});
     this.editing.set(null);
   }

@@ -6,7 +6,7 @@ import { type FindingPick, type SubmitState, reviewPayload, sentLabel, splitAtLi
 const HEAD = 'abc1234';
 const draft = (over: Partial<DraftComment> = {}): DraftComment => ({ path: 'src/a.ts', line: 3, body: 'Rename this.', sha: HEAD, ...over });
 const finding = (over: Partial<AgentFinding> = {}): AgentFinding => ({ id: 'f1', category: 'bug', severity: 'high', title: 'Off by one', text: 'Use <=.', file: 'src/b.ts', line: 9, onDiff: true, ...over });
-const pick = (over: Partial<FindingPick> = {}): FindingPick => ({ finding: finding(), text: 'Use < here.', agentLabel: 'Codex', sha: HEAD, ...over });
+const pick = (over: Partial<FindingPick> = {}): FindingPick => ({ finding: finding(), text: 'Use < here.', agentLabel: 'Codex', sha: HEAD, review: `${HEAD}|codex|t1`, ...over });
 const state = (over: Partial<SubmitState> = {}): SubmitState => ({ event: 'COMMENT', text: '', comments: 1, stale: 0, hold: null, sending: false, mine: false, ...over });
 
 describe('reviewPayload', () => {

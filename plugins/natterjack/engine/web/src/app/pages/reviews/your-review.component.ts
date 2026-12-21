@@ -3,7 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import type { AgentFinding, ReviewEvent, ReviewPrDetail, ReviewSubmitted } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
-import { placeOf } from './agent-review.util';
+import { placeOf, postedKey, withPosted } from './agent-review.util';
 import { ReviewDraftsService } from './review-drafts.service';
 import type { DraftComment } from './review-guide.util';
 import { type FindingPick, MAX_COMMENTS, reviewPayload, sentLabel, splitAtLimit, staleCount, submitBlock, verdictsFor } from './your-review.util';
@@ -11,8 +11,8 @@ import { type FindingPick, MAX_COMMENTS, reviewPayload, sentLabel, splitAtLimit,
 /**
  * The reviewer's review of an open PR, posted to GitHub as one review: their draft line comments
  * (written in Guided review), the agent findings they picked, an overall comment and a verdict
- * (comment, approve or request changes). Drafts or findings from an older commit wait until the
- * reviewer has checked them. Shown by ReviewActionsComponent, in the detail panel and in Guided review.
+ * (comment, approve or request changes). Drafts from an older commit wait until the reviewer has
+ * checked them against the diff. Shown by ReviewActionsComponent, in the detail panel and in Guided review.
  */
 @Component({
   selector: 'dash-your-review',
@@ -50,14 +50,12 @@ import { type FindingPick, MAX_COMMENTS, reviewPayload, sentLabel, splitAtLimit,
       }
       @if (stale().drafts; as n) {
         <p class="warn">{{ n }} line {{ n === 1 ? 'comment was' : 'comments were' }} written on an older commit: {{ n === 1 ? 'its line' : 'their lines' }} may have moved.
-          @if (guided()) { Check them in the diff, then <button class="btn sm" type="button" (click)="keepDrafts()" [disabled]="sending()">Keep them for this commit</button> }
+          @if (guided()) { Check them in the diff, then <button class="btn sm" type="button" (click)="keepDrafts()" [disabled]="sending() || !!hold()" [title]="hold() || ''">Keep them for this commit</button> }
           @else { <a [routerLink]="[]" [queryParams]="{ view: 'guide' }" queryParamsHandling="merge">Check them in Guided review</a>. }
         </p>
       }
       @if (stale().findings; as n) {
-        <p class="warn">{{ n }} agent {{ n === 1 ? 'finding is' : 'findings are' }} from a review of an older commit. Check {{ n === 1 ? 'it still applies' : 'they still apply' }}, then
-          <button class="btn sm" type="button" (click)="keepFindings()" [disabled]="sending()">Keep them for this commit</button> or untick them.
-        </p>
+        <p class="warn">{{ n }} agent {{ n === 1 ? 'finding is' : 'findings are' }} from a review of another commit: ask the agent again for this one, or untick {{ n === 1 ? 'it' : 'them' }}.</p>
       }
 
       <label class="lbl" [for]="textId">{{ verdict() === 'REQUEST_CHANGES' ? 'What needs to change' : 'Overall comment (optional)' }}</label>
@@ -134,22 +132,14 @@ export class YourReviewComponent {
   readonly sending = signal(false);
   readonly err = signal<string | null>(null);
   readonly done = signal<ReviewSubmitted | null>(null);
-  /** Findings from an older commit's agent review the reviewer kept: that review's commit, and the head they were kept for. */
-  private readonly keptFindings = signal<{ sha: string; head: string } | null>(null);
-  /** Bumped per PR and commit, so an answer for the previous one is dropped. */
-  private gen = 0;
+  /** The PR shown: an answer for another one is dropped (a new commit of the same PR still shows it). */
   private shownPr = '';
 
   readonly verdicts = computed(() => verdictsFor(this.mine()));
   /** On their own PR, the review is a comment whatever was picked before. */
   readonly verdict = computed<ReviewEvent>(() => (this.mine() ? 'COMMENT' : this.event()));
-  /** The picks, with the ones kept for this commit counted as this commit's. */
-  private readonly checkedPicks = computed(() => {
-    const k = this.keptFindings(), head = this.d().sha;
-    return this.picks().map((p) => (k && k.head === head && k.sha === p.sha ? { ...p, sha: head } : p));
-  });
-  readonly stale = computed(() => staleCount(this.drafts(), this.checkedPicks(), this.d().sha));
-  readonly split = computed(() => splitAtLimit(this.drafts(), this.checkedPicks()));
+  readonly stale = computed(() => staleCount(this.drafts(), this.picks(), this.d().sha));
+  readonly split = computed(() => splitAtLimit(this.drafts(), this.picks()));
   readonly block = computed(() => {
     const s = this.split(), st = this.stale();
     return submitBlock({ event: this.verdict(), text: this.text(), comments: s.drafts.length + s.picks.length, stale: st.drafts + st.findings, hold: this.hold(), sending: this.sending(), mine: this.mine() });
@@ -166,27 +156,20 @@ export class YourReviewComponent {
       const pr = `${this.repo()}#${this.number()}`;
       this.sha();
       untracked(() => {
-        this.gen++;
-        if (pr !== this.shownPr) { this.text.set(''); this.shownPr = pr; }
+        if (pr !== this.shownPr) { this.text.set(''); this.sending.set(false); this.shownPr = pr; }
         this.event.set('COMMENT');
         this.err.set(null);
         this.done.set(null);
-        this.sending.set(false);
       });
     });
   }
 
   place(f: AgentFinding): string { return placeOf(f); }
   sent(r: ReviewSubmitted): string { return sentLabel(r); }
-  isStale(p: FindingPick): boolean { return !this.checkedPicks().some((c) => c.finding === p.finding && c.sha === this.d().sha); }
+  isStale(p: FindingPick): boolean { return p.sha !== this.d().sha; }
   removeDraft(c: DraftComment): void { this.store.remove(this.repo(), this.number(), [c]); }
   /** The reviewer checked the older drafts against this commit's diff: they're for this commit now. */
   keepDrafts(): void { this.store.keepFor(this.repo(), this.number(), this.d().sha); }
-  /** The reviewer checked the older review's findings still apply to this commit. */
-  keepFindings(): void {
-    const old = this.picks().find((p) => p.sha !== this.d().sha);
-    if (old) this.keptFindings.set({ sha: old.sha, head: this.d().sha });
-  }
 
   /** Scrolls the panel into view and puts the cursor in the overall comment. */
   focus(): void {
@@ -197,7 +180,7 @@ export class YourReviewComponent {
 
   async submit(): Promise<void> {
     if (this.block()) return;
-    const gen = this.gen, repo = this.repo(), n = this.number();
+    const repo = this.repo(), n = this.number(), pr = `${repo}#${n}`;
     const { drafts, picks } = this.split();
     this.sending.set(true);
     this.err.set(null);
@@ -205,18 +188,27 @@ export class YourReviewComponent {
     try {
       const done = await this.api.post<ReviewSubmitted>('/api/reviews/submit', { repo, number: n, sha: this.d().sha, ...reviewPayload(drafts, picks, this.text(), this.verdict()) });
       // They're on GitHub now, even if the page has moved on: the drafts are dropped from the PR they
-      // were sent to, and the findings marked posted (the agent review ignores ones it no longer shows).
+      // were sent to, and the findings kept as posted (so a later visit doesn't tick and send them again).
       this.store.remove(repo, n, drafts);
+      this.rememberPosted(repo, n, picks);
       this.submitted.emit(picks);
-      if (gen !== this.gen) return;
+      // A new commit of the same PR meanwhile still shows the result (and clears what was sent).
+      if (pr !== this.shownPr) return;
       this.done.set(done);
       this.text.set('');
       this.event.set('COMMENT');
-      this.keptFindings.set(null);
     } catch (e) {
-      if (gen === this.gen) this.err.set((e as Error).message);
+      if (pr === this.shownPr) this.err.set((e as Error).message);
     } finally {
-      if (gen === this.gen) this.sending.set(false);
+      if (pr === this.shownPr) this.sending.set(false);
     }
+  }
+
+  private rememberPosted(repo: string, n: number, picks: FindingPick[]): void {
+    const byReview = new Map<string, string[]>();
+    for (const p of picks) byReview.set(p.review, [...(byReview.get(p.review) || []), p.finding.id]);
+    try {
+      for (const [review, ids] of byReview) localStorage.setItem(postedKey(repo, n), withPosted(localStorage.getItem(postedKey(repo, n)), review, ids));
+    } catch {}
   }
 }
