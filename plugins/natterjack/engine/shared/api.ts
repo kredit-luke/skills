@@ -957,6 +957,8 @@ export interface ReviewPrDetail {
   base: string; head: string; sha: string;
   /** OPEN, MERGED or CLOSED. */
   state: string;
+  /** The PR comes from a fork (its head branch lives in another repo). */
+  cross: boolean;
   additions: number; deletions: number; changedFiles: number;
   files: { path: string; additions: number; deletions: number }[];
   checks: 'none' | 'failing' | 'pending' | 'passing';
@@ -989,6 +991,32 @@ export interface DiffFile {
 }
 /** GET /api/reviews/diff?repo=&number= (truncated: the diff was too big to show all of). */
 export interface ReviewDiff { sha: string; files: DiffFile[]; truncated: boolean }
+
+/**
+ * GET /api/reviews/locate?repo=&branch=&sha=&path=[&oldPath=][&cross=1]: the local copy of a
+ * PR's file that Explore and VS Code open. "branch": a workspace whose copy of the repo is on
+ * the PR's branch (one at the PR's commit first), file at `path`; "main": no copy is, so the
+ * main checkout (on whatever branch it's on), the diff's old side, file at `oldPath` when the
+ * PR renames it; "none": no copy of the repo here. cross=1 (a PR from a fork): only a copy at
+ * the PR's commit is its branch. Hosted dashboards look at the main checkout only. A path
+ * outside the copy is 403.
+ */
+export interface ReviewLocate {
+  kind: 'branch' | 'main' | 'none';
+  /** The workspace's name ("Main Workspace" for the main checkout). */
+  workspace: string | null;
+  /** The copy's current branch (null when detached). */
+  branch: string | null;
+  /** The copy's HEAD is the PR's commit. */
+  atHead: boolean;
+  /** The copy's HEAD, short. */
+  headSha: string | null;
+  /**
+   * The file in that copy. abs: its absolute path (null when hosted or missing). explorePath: its
+   * path relative to the workspace root for Explore, null when missing or the copy is outside the root.
+   */
+  file: { exists: boolean; abs: string | null; explorePath: string | null };
+}
 
 /** A point a guide makes, with the hunks it's about. */
 export interface GuidePoint { title: string; text: string; hunks: string[] }

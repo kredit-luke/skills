@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ancestors, dirOf, joinRel, languageOf, previewOf, rawUrl } from './explore-paths';
+import { ancestors, dirOf, joinRel, languageOf, lineParam, previewOf, rawUrl } from './explore-paths';
 import { renderMd } from './markdown';
 
 describe('joinRel', () => {
@@ -54,5 +54,13 @@ describe('renderMd with urls', () => {
   });
   it('is unchanged without urls', () => {
     expect(renderMd('![Flow](img/flow.png) [setup](SETUP.md)')).toBe('<p>!<span class="rl" title="img/flow.png">Flow</span> <span class="rl" title="SETUP.md">setup</span></p>');
+  });
+});
+
+describe('lineParam', () => {
+  it('takes a positive whole line number and ignores anything else', () => {
+    expect(lineParam('12')).toBe(12);
+    expect(lineParam('1')).toBe(1);
+    for (const v of [null, '', '0', '-3', '1.5', '12abc', 'abc', ' 7', '1e3', '99999999999']) expect(lineParam(v)).toBeNull();
   });
 });

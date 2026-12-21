@@ -39,9 +39,16 @@ export function pct(a: number, b: number): string {
   return b ? Math.round((a / b) * 100) + '%' : '—';
 }
 
-/** Local Windows or POSIX path -> vscode://file/C:/path/with/forward/slashes */
-export function vscodeUrl(p: string | null | undefined): string {
-  return 'vscode://file/' + String(p || '').replace(/\\/g, '/');
+/**
+ * Local Windows or POSIX path -> vscode://file/C:/path/with/forward/slashes, with ":<line>" when given one.
+ * Each segment is percent-encoded (VS Code decodes it) so `#`, `?`, `%` and spaces stay part of the path;
+ * a leading drive (`C:`) keeps its colon.
+ */
+export function vscodeUrl(p: string | null | undefined, line?: number | null): string {
+  const at = Number.isInteger(line) && line! > 0 ? ':' + line : '';
+  const path = String(p || '').replace(/\\/g, '/').split('/')
+    .map((s, i) => (i === 0 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join('/');
+  return 'vscode://file/' + path + at;
 }
 
 export function tokens(n: number | null | undefined): string {

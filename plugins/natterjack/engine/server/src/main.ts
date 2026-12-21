@@ -48,6 +48,7 @@ import { TRANSCRIBE_MAX_BYTES, WHISPER_MODELS, Whisper, pickModel, whisperInstal
 import { hardware } from "./hardware.ts";
 import { Inbox, gh as ghJson } from "./inbox.ts";
 import { Reviews, askChangePrompt, numberParam, repoParam } from "./reviews.ts";
+import { locate as locateReviewFile } from "./review-locate.ts";
 import { Standup, dayParam, sinceParam } from "./standup.ts";
 import { type FactoryRun, type FoundPr, type PrLookup, type PrLookupHistory, addDiscoveredPrs, gateApprovalReply, gateContinuation, prLookups, runPrLookups, webhookTarget, auditCsv, auditRows, buildBoard, factoryConfigState, factoryLaunchBlocker, factoryNotices, inFlightTickets, intakeCandidates, manifestFile, normalizeManifest, overrideGateDecision, rateAssessment, readManifests, readPlan, recordGateDecision, relatedPrs, saveFactoryConfig, setPrStates } from "./factory.ts";
 import { Watcher, commandAllowed } from "./watches.ts";
@@ -2375,6 +2376,15 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       const number = numberParam(q("number"));
       if (!repo || !number) return sendError(res, 400, "Invalid pull request");
       return sendJson(res, await reviews.detail(repo, number));
+    }
+    if (p === "/api/reviews/locate") {
+      // The local copy of a PR's file that Explore and VS Code open from the guided review. Reads git only.
+      const repo = repoParam(q("repo"));
+      if (!repo) return sendError(res, 400, "Invalid repo");
+      return sendJson(res, await locateReviewFile({
+        root: MAIN_WORKSPACE_PATH, workspaces: listWorkspaces(), repo,
+        branch: q("branch") || "", sha: q("sha") || "", cross: q("cross") === "1", path: q("path") || "", oldPath: q("oldPath") || null, hosted: !!HOSTED,
+      }));
     }
     if (p === "/api/reviews/related") {
       // The factory ticket a PR belongs to, with its other PRs: one change across several repos.

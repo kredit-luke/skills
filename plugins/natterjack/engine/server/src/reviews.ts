@@ -326,7 +326,7 @@ export class Reviews {
   async detail(repo: string, number: number): Promise<ReviewPrDetail> {
     const [d, comments, settings] = await Promise.all([
       this.view(repo, number,
-        "number,title,body,url,author,isDraft,createdAt,updatedAt,labels,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,files,statusCheckRollup,reviewDecision,latestReviews,mergeable,mergeStateStatus,state"),
+        "number,title,body,url,author,isDraft,createdAt,updatedAt,labels,baseRefName,headRefName,headRefOid,isCrossRepository,additions,deletions,changedFiles,files,statusCheckRollup,reviewDecision,latestReviews,mergeable,mergeStateStatus,state"),
       this.lineComments(repo, number),
       this.repoSettings(repo),
     ]);
@@ -339,6 +339,7 @@ export class Reviews {
       author: d.author ? d.author.login : null, isDraft: !!d.isDraft, createdAt: d.createdAt, updatedAt: d.updatedAt,
       labels: (d.labels || []).map((l: any) => l.name).filter(Boolean),
       base: d.baseRefName, head: d.headRefName, sha: d.headRefOid, state: d.state || "OPEN",
+      cross: !!d.isCrossRepository,
       additions: d.additions || 0, deletions: d.deletions || 0, changedFiles: d.changedFiles || 0,
       files: (d.files || []).map((f: any) => ({ path: f.path, additions: f.additions || 0, deletions: f.deletions || 0 })),
       checks: rollupState(d.statusCheckRollup), failingChecks: failing,

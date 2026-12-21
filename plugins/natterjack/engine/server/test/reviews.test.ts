@@ -39,7 +39,7 @@ function fakeGh(opts: { orgs?: string[]; sha?: string } = {}) {
     if (args[0] === "pr" && args[1] === "view") {
       return { title: "Add retries", body: "Retries failed calls.", headRefOid: state.sha, files: [{ path: "src/http.ts", additions: 10, deletions: 2 }],
         number: 1, url: "u1", author: { login: "sam" }, statusCheckRollup: [{ name: "build", conclusion: "FAILURE", status: "COMPLETED" }],
-        reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED",
+        reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED", isCrossRepository: true,
         latestReviews: [{ author: { login: "kim" }, state: "COMMENTED", submittedAt: "2026-10-02T00:00:00Z" }, { author: { login: "copilot-pull-request-reviewer" }, state: "COMMENTED", submittedAt: "2026-10-02T00:00:00Z" }] };
     }
     throw new Error(`unexpected gh ${args.join(" ")}`);
@@ -156,6 +156,7 @@ test("the detail rolls up checks and reviews, and gives the summary only for the
   assert.equal(d.decision, "REVIEW_REQUIRED");
   assert.deepEqual(d.reviews.map((x) => [x.author, x.comments]), [["kim", 2], ["copilot-pull-request-reviewer", 0]]);
   assert.deepEqual([d.mergeState, d.mergeMethods, d.deletesBranch], ["BLOCKED", ["squash", "rebase"], true]);
+  assert.equal(d.cross, true, "the PR comes from a fork");
   assert.equal(d.summary, null);
   await r.summary("acme/api", 1);
   assert.equal((await r.detail("acme/api", 1)).summary!.text, "Adds retries.");
