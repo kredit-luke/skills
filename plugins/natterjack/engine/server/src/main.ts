@@ -42,7 +42,7 @@ import { IMPLEMENT_PROMPT, REPLYABLE, RunManager, TERMINAL_QUIET_MS, httpError, 
 import { claudeDir, findSession, forkSession, isInside, listSessions as listTerminalSessions, suggestFolders, type SessionInfo } from "./sessions.ts";
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
-import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, botTag, builderPrompt, iconPrompt, sharePrompt, svgFromAnswer } from "./bots.ts";
+import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, botTag, builderPrompt, effectiveImplementBot, iconPrompt, launchBotPlan, sharePrompt, svgFromAnswer } from "./bots.ts";
 import { JiraTriggers } from "./bot-triggers.ts";
 import { TRANSCRIBE_MAX_BYTES, WHISPER_MODELS, Whisper, pickModel, whisperInstallCommand, whisperPrompt } from "./whisper.ts";
 import { hardware } from "./hardware.ts";
@@ -1303,7 +1303,8 @@ function jobsView() {
 function deckView() {
   return {
     ...deck.config(),
-    issues: issuesConfig().issues, // team names as issues carry them (the search palette's Implement)
+    // Team names as issues carry them (the search palette's Implement), and the bot your Implement runs start on.
+    issues: { ...issuesConfig().issues, implementBot: implementBotView() },
     stats: runs.stats(),
     // A role's hidden skills are off in Claude too (profile.ts); don't offer them here.
     skills: ((hidden) => deck.skills().filter((s) => !hidden.includes(s.name)))(readProfile(LEDGER_DIR).hiddenSkills),
@@ -1472,14 +1473,18 @@ function cancelRun(id: string): void {
 /** `addDirs`: more folders the run may read and write (the dashboard's own launches, never a request's). */
 /** `tagBotId`: show the run in this bot's channel, and nothing more (its settings, instructions and memory don't apply). */
 function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: string[]; tagBotId?: string } = {}): RunMeta {
+  // The implement preset only ever takes a bot as a tag (bots.ts launchBotPlan); anything else runs as it.
+  const plan = launchBotPlan(body.presetId, deck.config().issues.implementPreset, body.botId, trigger);
   // As a bot: its settings fill in what the launch leaves out (a routine's own model or effort still wins).
-  const found = body.botId ? bots.get(String(body.botId)) : null;
-  if (body.botId && !found) throw httpError(400, `Unknown bot ${body.botId}`);
+  const found = plan.bot ? bots.get(plan.bot) : null;
+  if (plan.bot && !found) throw httpError(400, `Unknown bot ${plan.bot}`);
   if (found?.problem) throw httpError(400, `The bot ${found.bot.name} can't run: ${found.problem}`);
   const bot = found?.bot || null;
   // Only tagged: a bot missing here (another person's, or removed) leaves the run untagged.
   // `bot` stays null for a tag, so none of the bot's settings, prompt or memory below apply.
-  const tag = bot ? { botId: undefined, warning: null } : botTag(extra.tagBotId, (id) => !!bots.get(id));
+  const tag = bot ? { botId: undefined, warning: null }
+    : plan.tag ? botTag(plan.tag, (id) => !!bots.get(id), "Implement")
+    : botTag(extra.tagBotId, (id) => !!bots.get(id));
   if (tag.warning) console.warn(tag.warning);
   const tagId = tag.botId;
   if (bot) {
@@ -1533,7 +1538,7 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
   const autoAsked = body.options?.auto;
   const autonomous = body.autonomous === true || autoAsked === true || (autoAsked === undefined && !!autoOption?.default);
 
-  return runs.start({
+  const meta = runs.start({
     docSources: docs.keys,
     extraPrompt: [
       bot ? botPrompt(bot, bots.memoryFile(bot.id)) : null,
@@ -1564,6 +1569,28 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
     // Started by a schedule or a bot's Jira trigger, not a person: a <<ROUTINE>> block is only proposed.
     automatic: trigger.startsWith("routine:") || trigger.startsWith("jira:"),
   });
+  // A person's Implement from the dialog: its bot (or none) is what the dialog offers next time.
+  if (plan.remember) rememberImplementBot(tagId ?? "");
+  return meta;
+}
+
+/** Saves the bot your next Implement starts on (deck.ts issues.implementBot). A failed save never fails the launch. */
+function rememberImplementBot(id: string): void {
+  if ((deck.personal().issues.implementBot ?? null) === id) return;
+  try {
+    deck.savePersonal({ issues: { implementBot: id } }, { models: (m) => MODEL_RE.test(m) || isRoutedId(m), efforts: EFFORTS });
+    live.refresh("deck");
+  } catch (e) {
+    console.warn(`Couldn't save your Implement bot: ${(e as Error).message}`);
+  }
+}
+
+/** The bot the launch dialog starts an Implement run on (DeckResponse.issues.implementBot): bots.ts effectiveImplementBot. */
+function implementBotView(): string | null {
+  const usable = (id: string) => { const b = bots.get(id); return !!b && !b.problem; };
+  let intakeBot: string | null = null;
+  try { intakeBot = factoryConfigState(true).config.intake.bot; } catch { /* no factory.json: no intake bot */ }
+  return effectiveImplementBot(deck.personal().issues.implementBot, intakeBot, usable);
 }
 
 function settingsView() {

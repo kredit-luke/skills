@@ -10,6 +10,7 @@ import { AgentFieldsComponent } from './agent-fields.component';
 import { botReadOnly, llmSummary } from '../pages/bots/bots.util';
 import { AttachComponent } from './attach.component';
 import { BotAvatarComponent } from './bot-avatar.component';
+import { botMode, initialBot } from './launch-bot.util';
 import { SlashInputComponent } from './slash-input.component';
 
 const PERM_LABELS: Record<string, string> = {
@@ -24,6 +25,7 @@ const PERM_LABELS: Record<string, string> = {
   styles: `
     .bot-sel { display: flex; align-items: center; gap: 8px; }
     .bot-llm { font-size: 13px; color: var(--text-muted); text-transform: none; letter-spacing: 0; font-family: var(--font-body); }
+    .bot-hint { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--text-muted); text-transform: none; letter-spacing: 0; font-family: var(--font-body); }
   `,
   template: `
     @if (req(); as r) {
@@ -53,21 +55,22 @@ const PERM_LABELS: Record<string, string> = {
               </select>
             </label>
             @if (bots().length) {
-              <label class="full">As
+              <label class="full">{{ botMode() === 'tag' ? 'Show in channel' : 'As' }}
                 <span class="bot-sel">
                   @if (bot(); as b) { <dash-bot-avatar [bot]="b" [size]="22" /> }
                   <select (change)="pickBot($any($event.target).value)" aria-label="Bot">
                     <option value="" [selected]="!botId()">No bot</option>
                     @for (b of bots(); track b.id) { <option [value]="b.id" [selected]="b.id === botId()">{{ b.name }}</option> }
                   </select>
-                  @if (bot(); as b) { <span class="bot-llm" title="Set on the bot">{{ botSummary(b) }}</span> }
+                  @if (fullBot(); as b) { <span class="bot-llm" title="Set on the bot">{{ botSummary(b) }}</span> }
                 </span>
+                @if (botMode() === 'tag') { <span class="bot-hint">Lists the run in the bot's channel. It keeps Implement's own model, effort and access, and the bot's instructions and memory don't apply.</span> }
               </label>
             }
-            @if (!bot()) {
+            @if (!fullBot()) {
             <dash-agent-fields [(agent)]="agent" [(modelId)]="model" [(effort)]="effort" [(touched)]="touched" />
             }
-            @if (agent() === 'claude' && !bot()) {
+            @if (agent() === 'claude' && !fullBot()) {
             <label>Permissions
               <select (change)="perm.set($any($event.target).value)" [disabled]="planMode()">
                 @for (p of permModes(); track p) { <option [value]="p" [selected]="p === perm()">{{ permLabel(p) }}</option> }
@@ -79,7 +82,7 @@ const PERM_LABELS: Record<string, string> = {
                 <input type="number" min="0.5" max="100" step="0.5" [value]="budget()" (input)="budget.set(+$any($event.target).value)">
               </label>
             }
-            @if (!bot()) {
+            @if (!fullBot()) {
             <label class="chk full" title="Claude can read and answer but not change anything. You can switch it off from the run page later.">
               <input type="checkbox" [checked]="planMode()" (change)="planMode.set($any($event.target).checked)"> Plan mode (read-only) — switch off later from the run if it needs to make changes
             </label>
@@ -150,6 +153,10 @@ export class LaunchDialogComponent {
   readonly botId = signal('');
   readonly bots = computed<BotView[]>(() => (this.data.bots() || []).filter((b) => !b.problem));
   readonly bot = computed(() => this.bots().find((b) => b.id === this.botId()) || null);
+  /** 'tag' for the implement preset: the bot only lists the run in its channel (the server enforces it). */
+  readonly botMode = computed(() => botMode(this.req()?.presetId, this.deck()));
+  /** The bot the run is, when it is one (not just tagged): its settings replace the dialog's. */
+  readonly fullBot = computed(() => (this.botMode() === 'full' ? this.bot() : null));
   readonly touched = signal(false);
   readonly error = signal('');
   readonly busy = signal(false);
@@ -193,8 +200,13 @@ export class LaunchDialogComponent {
       this.useDocs.set(new Set(r.docSources || []));
       if (!this.data.docSites().length) this.data.loadDocs();
       this.prompt.set(r.prompt || '');
-      this.botId.set('');
-      if (this.data.bots() === null) this.data.loadBots();
+      // Implement starts on your last Implement's bot (or the Factory's intake bot); everything else on none.
+      this.botId.set(initialBot(r.presetId, this.data.deck(), this.data.bots()));
+      if (this.data.bots() === null) {
+        this.data.loadBots().then(() => {
+          if (this.req() === r && !this.botId()) this.botId.set(initialBot(r.presetId, this.data.deck(), this.data.bots()));
+        });
+      }
       this.touched.set(false);
       this.error.set('');
       this.busy.set(false);
@@ -209,10 +221,10 @@ export class LaunchDialogComponent {
   }
 
   botSummary(b: BotView): string { return llmSummary(b, agentLabel) + (botReadOnly(b) ? ' · read-only' : ''); }
-  /** A bot's workspace, when it has one, replaces the picked one (still changeable). */
+  /** A bot's workspace, when it has one, replaces the picked one (still changeable). A tag doesn't carry it. */
   pickBot(id: string): void {
     this.botId.set(id);
-    const w = this.bot()?.workspace;
+    const w = this.fullBot()?.workspace;
     if (w) this.ws.set(w);
   }
   permLabel(p: string): string { return PERM_LABELS[p] || p; }
@@ -237,12 +249,11 @@ export class LaunchDialogComponent {
       trigger: r.trigger,
       attachments: this.att()?.ids() || [],
     };
-    // As a bot: the server takes the LLM, effort and access from it.
-    const bot = this.bot();
-    if (bot) {
-      body.botId = bot.id;
-      for (const k of ['agent', 'model', 'effort', 'permissionMode', 'planMode'] as const) delete body[k];
-    }
+    // As a bot: the server takes the LLM, effort and access from it. Only tagged (implement): the dialog's settings stay.
+    const tagged = this.bot();
+    const bot = this.fullBot();
+    if (tagged) body.botId = tagged.id;
+    if (bot) for (const k of ['agent', 'model', 'effort', 'permissionMode', 'planMode'] as const) delete body[k];
     if (this.autonomous() && !this.hasAutoOption()) body.autonomous = true;
     const docs = [...this.useDocs()].filter((k) => this.docSources().some((s) => s.key === k));
     if (docs.length) { body.docSources = docs; if (r.docPage && docs.length === 1) body.docPage = r.docPage; }
@@ -256,6 +267,8 @@ export class LaunchDialogComponent {
       body.prompt = this.prompt();
       if (!body.prompt.trim()) { this.error.set('Prompt is empty.'); return; }
     }
+    // The server remembers an Implement's bot (or none): reload the deck so the next open starts on it.
+    const remembers = this.botMode() === 'tag';
     this.busy.set(true);
     try {
       const res = await this.api.post<{ run: RunMeta }>('/api/runs', body);
@@ -263,6 +276,7 @@ export class LaunchDialogComponent {
       this.toast.show('Started: ' + res.run.label);
       this.data.upsertRun(res.run);
       this.data.loadRuns();
+      if (remembers) this.data.loadDeck();
       this.router.navigate(['/runs', res.run.id]);
     } catch (e) {
       this.error.set((e as Error).message);
