@@ -164,7 +164,7 @@ export interface RunMeta {
   /** Started as a bot (Bot.id): its instructions and memory are in every turn, and the Runs page lists it in the bot's channel. */
   botId?: string;
   /**
-   * `botId` is only a tag (factory.json intake.bot): the run shows in the bot's channel, but it
+   * `botId` is only a tag (factory.json intake.bot, or an Implement launch's bot): the run shows in the bot's channel, but it
    * didn't get the bot's settings, instructions or memory, and a routine it proposes isn't the bot's.
    */
   botTagOnly?: boolean;
@@ -541,7 +541,11 @@ export interface LaunchRequest {
   attachments?: string[];      // ids from POST /api/attachments
   /** Nobody will answer its questions: it decides and records instead (RunMeta.autonomous). A preset's `auto` option on sets it too. */
   autonomous?: boolean;
-  /** Run as this bot (Bot.id): its agent, model, effort, workspace and permissions fill in what the launch leaves out. */
+  /**
+   * Run as this bot (Bot.id): its agent, model, effort, workspace and permissions fill in what the launch leaves out.
+   * The implement preset (IssuesConfig.implementPreset) takes it as a tag only (RunMeta.botTagOnly): the run shows in
+   * the bot's channel with implement's own settings, and a person's launch remembers it (IssuesConfig.implementBot).
+   */
   botId?: string;
   /** Build with Claude: the run works out a new bot with you and ends with a <<BOT>> block (RunMeta.botProposal). */
   botBuilder?: boolean;
@@ -860,7 +864,14 @@ export interface Settings {
   options: { models: string[]; efforts: Effort[] };
   attachments: { bytes: number; runs: number };
 }
-export interface IssuesConfig { teams: string[]; states: string[]; implementPreset: string; implementTeams: string[] }
+export interface IssuesConfig {
+  teams: string[]; states: string[]; implementPreset: string; implementTeams: string[];
+  /**
+   * Per person, already resolved: the bot the launch dialog starts an Implement run on (your last Implement's, else the
+   * Factory's intake bot), or null for none. Only ever a tag: the run shows in its channel and keeps implement's settings.
+   */
+  implementBot?: string | null;
+}
 
 /** GET /api/deck */
 export interface DeckResponse {

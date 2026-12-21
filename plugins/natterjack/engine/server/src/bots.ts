@@ -400,6 +400,42 @@ export function botTag(id: string | null | undefined, has: (id: string) => boole
 }
 
 /**
+ * How a launch uses its `botId`. The implement preset (deck.json issues.implementPreset) only ever
+ * takes it as a tag, so the bot's instructions, memory, model, effort, access and workspace never
+ * apply to it; any other launch runs as the bot. `remember`: a person's launch of implement from
+ * the dialog (trigger "manual") that made a choice: a bot id, or "" for no bot. A launch without a
+ * `botId` (the dialog showed no bot field) chose nothing, so nothing is saved.
+ */
+export function launchBotPlan(presetId: string | null | undefined, implementPreset: string, botId: string | null | undefined, trigger: string): { bot: string | null; tag: string | null; remember: boolean } {
+  const id = botId ? String(botId) : null;
+  if (presetId && presetId === implementPreset) return { bot: null, tag: id, remember: trigger === "manual" && typeof botId === "string" };
+  return { bot: id, tag: null, remember: false };
+}
+
+/**
+ * The bot the launch dialog starts an Implement run on: the one you remembered when this dashboard
+ * has it and it can run (`usable`), none when you chose none (""), and otherwise (nothing remembered,
+ * or it's gone or broken) the Factory's intake bot when usable, else none.
+ */
+export function effectiveImplementBot(remembered: string | undefined, intakeBot: string | null | undefined, usable: (id: string) => boolean): string | null {
+  if (remembered === "") return null;
+  if (remembered && usable(remembered)) return remembered;
+  return intakeBot && usable(intakeBot) ? intakeBot : null;
+}
+
+/**
+ * What an Implement launch from the dialog saves as your issues.implementBot: undefined to leave it,
+ * null to clear it, or the pick ("" = no bot). `offered` is what the dialog started on
+ * (effectiveImplementBot). A launch on that default isn't a choice, so a later change to the intake
+ * bot still reaches you; it does clear a remembered bot the dialog skipped (gone or broken), so that
+ * one can't come back later over the bot you launched on.
+ */
+export function implementBotToSave(pick: string, stored: string | undefined, offered: string | null): string | null | undefined {
+  if ((pick || null) !== offered) return pick;
+  return stored === undefined || (stored || null) === offered ? undefined : null;
+}
+
+/**
  * What a bot run's system prompt gets on every turn (RunMeta.extraPrompt): who it is, its
  * instructions, and its memory file. The run reads and updates that file itself, so a later
  * turn always sees the latest. `memoryFile` is in a folder the run may write (--add-dir).

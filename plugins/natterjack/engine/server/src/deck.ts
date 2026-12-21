@@ -10,8 +10,9 @@
  *   loops    { allowCommands?: [regex] }  check watches whose command matches one run without asking
  *
  * Personal overrides (the Settings page) live in .claude/ledger/settings.json (gitignored):
- * { limits?, defaults? }, laid over the team file key by key, so changing your own
- * limits never changes anyone else's.
+ * { limits?, defaults?, issues? }, laid over the team file key by key, so changing your own
+ * limits never changes anyone else's. issues: { query? (your board filter), implementBot? (the
+ * bot your Implement runs are filed under, "" for none; saved by each Implement launch) }.
  *
  * Both files are re-read on every request so edits apply without a restart.
  */
@@ -22,6 +23,7 @@ import path from "node:path";
 import type { SkillInfo } from "../../shared/api.ts";
 import { skillFile } from "./config.ts";
 import { writeAtomic } from "./atomic-write.ts";
+import { BOT_ID_RE } from "./bots.ts";
 import { pluginSkillDirs } from "./plugin-skills.ts";
 
 // Subscription-first: new runs (manual and routine) pause when /usage says a
@@ -48,6 +50,8 @@ const PERSONAL_LIMITS: Record<string, { min?: number; max?: number; bool?: boole
 // Implement from Issues). Presets follow it unless they set model/effort themselves.
 const DEFAULT_RUN = { model: "opus", effort: "medium" };
 const DEFAULT_ISSUES = { teams: [], states: [], implementPreset: "implement", implementTeams: [] };
+/** Your own Issues settings: the board filter, and the bot your Implement runs are filed under ("" = no bot). */
+type PersonalIssues = { query?: string; implementBot?: string };
 
 function readFrontmatter(file: string): Record<string, string> {
   try {
@@ -118,11 +122,15 @@ class Deck {
   }
 
   /** Your overrides from the Settings page (only the keys you changed). */
-  personal(): { limits: Record<string, any>; defaults: Record<string, any>; issues: { query?: string } } {
+  personal(): { limits: Record<string, any>; defaults: Record<string, any>; issues: PersonalIssues } {
     try {
       const s = JSON.parse(fs.readFileSync(this.settingsPath, "utf-8"));
       const obj = (v) => (v && typeof v === "object" ? v : {});
-      const issues = typeof obj(s.issues).query === "string" ? { query: s.issues.query } : {};
+      const issues: PersonalIssues = {};
+      if (typeof obj(s.issues).query === "string") issues.query = s.issues.query;
+      // The bot your Implement runs are filed under: a bot id, or "" for no bot (chosen, so no default applies).
+      const bot = obj(s.issues).implementBot;
+      if (bot === "" || (typeof bot === "string" && BOT_ID_RE.test(bot))) issues.implementBot = bot;
       return { limits: obj(s.limits), defaults: obj(s.defaults), issues };
     } catch {
       return { limits: {}, defaults: {}, issues: {} };
@@ -133,13 +141,24 @@ class Deck {
    * Save personal overrides. Each key is a new value, or null to go back to the team
    * default. `allowed` holds the valid models and efforts. Throws on a bad value.
    */
-  savePersonal(patch: { limits?: Record<string, any>; defaults?: Record<string, any>; issues?: { query?: string | null } }, allowed: { models: (m: string) => boolean; efforts: string[] }) {
+  savePersonal(patch: { limits?: Record<string, any>; defaults?: Record<string, any>; issues?: { query?: string | null; implementBot?: string | null } }, allowed: { models: (m: string) => boolean; efforts: string[] }) {
+    // personal() reads a broken file as empty: writing over it would lose what's in it.
+    if (fs.existsSync(this.settingsPath)) {
+      try { JSON.parse(fs.readFileSync(this.settingsPath, "utf-8")); }
+      catch { throw new Error(`Your personal settings file (ledger ${path.basename(this.settingsPath)}) isn't valid JSON. Fix or delete it, then try again.`); }
+    }
     const cur = this.personal();
     if (patch.issues && "query" in patch.issues) {
       const q = patch.issues.query;
       if (q === null || (typeof q === "string" && !q.trim())) delete cur.issues.query;
       else if (typeof q !== "string" || q.length > 500 || /[\r\n]/.test(q)) throw new Error("Your board filter must be one line, up to 500 characters.");
       else cur.issues.query = q.trim();
+    }
+    if (patch.issues && "implementBot" in patch.issues) {
+      const b = patch.issues.implementBot;
+      if (b === null) delete cur.issues.implementBot;
+      else if (b !== "" && (typeof b !== "string" || !BOT_ID_RE.test(b))) throw new Error("Your Implement bot must be a bot's id.");
+      else cur.issues.implementBot = b;
     }
     for (const [k, v] of Object.entries(patch.limits || {})) {
       const rule = PERSONAL_LIMITS[k];
@@ -160,7 +179,7 @@ class Deck {
       cur.defaults[k] = v;
     }
     fs.mkdirSync(path.dirname(this.settingsPath), { recursive: true });
-    fs.writeFileSync(this.settingsPath, JSON.stringify(cur, null, 2));
+    writeAtomic(this.settingsPath, JSON.stringify(cur, null, 2));
     return cur;
   }
 
