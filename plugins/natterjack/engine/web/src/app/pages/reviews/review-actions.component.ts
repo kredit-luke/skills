@@ -131,6 +131,15 @@ export class ReviewActionsComponent {
         this.sending.set(false);
       });
     });
+    // The server reviews the PR's current head, so an agent review of another commit than the one
+    // shown usually means the PR moved since it was read: read it again (once per review), rather
+    // than offering the newer review's findings as an older commit's.
+    let reread = '';
+    effect(() => {
+      const r = this.agentReview()?.review();
+      const sha = this.d().sha;
+      if (r && r.sha !== sha && r.sha !== reread) { reread = r.sha; untracked(() => this.changed.emit()); }
+    });
   }
 
   /** Asks the picked agent for a review: a new one when its review is the one showing, else its saved one if it has one. */

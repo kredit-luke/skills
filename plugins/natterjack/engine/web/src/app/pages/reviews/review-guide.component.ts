@@ -471,12 +471,12 @@ export class ReviewGuideComponent {
     // Stamped with the commit it was started on: a refresh while typing makes it a stale draft to check.
     const sha = this.composeSha || this.diff()?.sha;
     if (!body || !sha) return;
-    this.store.save(this.repo(), this.number(), [...this.drafts(), { path, line, body, sha }]);
+    this.store.add(this.repo(), this.number(), { path, line, body, sha });
     this.composeText = '';
     this.composing.set(null);
   }
 
-  removeDraft(c: DraftComment): void { this.store.save(this.repo(), this.number(), this.drafts().filter((d) => d !== c)); }
+  removeDraft(c: DraftComment): void { this.store.remove(this.repo(), this.number(), [c]); }
   /** The reviewer checked the older drafts against this commit's diff: they're for this commit now. */
   keepDrafts(): void { const sha = this.diff()?.sha; if (sha) this.store.keepFor(this.repo(), this.number(), sha); }
   clearDrafts(): void { this.store.clear(this.repo(), this.number()); }

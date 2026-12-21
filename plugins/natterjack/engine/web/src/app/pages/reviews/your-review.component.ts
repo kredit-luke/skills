@@ -155,13 +155,16 @@ export class YourReviewComponent {
     return submitBlock({ event: this.verdict(), text: this.text(), comments: s.drafts.length + s.picks.length, stale: st.drafts + st.findings, hold: this.hold(), sending: this.sending(), mine: this.mine() });
   });
 
+  /** The commit alone: a re-read of the same commit (checks, reviews, the summary) is a new detail object, not a new commit. */
+  private readonly sha = computed(() => this.d().sha);
+
   constructor() {
     // Another PR or a new commit: start clean, so a verdict can't land on code it wasn't picked for.
     // The overall text stays for a new commit of the same PR. A request for the previous one may
     // still be out; its finally won't clear these.
     effect(() => {
       const pr = `${this.repo()}#${this.number()}`;
-      this.d().sha;
+      this.sha();
       untracked(() => {
         this.gen++;
         if (pr !== this.shownPr) { this.text.set(''); this.shownPr = pr; }
@@ -201,14 +204,15 @@ export class YourReviewComponent {
     this.done.set(null);
     try {
       const done = await this.api.post<ReviewSubmitted>('/api/reviews/submit', { repo, number: n, sha: this.d().sha, ...reviewPayload(drafts, picks, this.text(), this.verdict()) });
-      // They're on GitHub now: dropped from the PR they were sent to, even if the page has moved on.
+      // They're on GitHub now, even if the page has moved on: the drafts are dropped from the PR they
+      // were sent to, and the findings marked posted (the agent review ignores ones it no longer shows).
       this.store.remove(repo, n, drafts);
+      this.submitted.emit(picks);
       if (gen !== this.gen) return;
       this.done.set(done);
       this.text.set('');
       this.event.set('COMMENT');
       this.keptFindings.set(null);
-      this.submitted.emit(picks);
     } catch (e) {
       if (gen === this.gen) this.err.set((e as Error).message);
     } finally {
