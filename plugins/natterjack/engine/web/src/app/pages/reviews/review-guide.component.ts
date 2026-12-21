@@ -1,15 +1,16 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import type { DiffFile, DiffHunk, DiffLine, GuidePoint, ReviewDiff, ReviewGuide, ReviewLocate, ReviewPrDetail, ReviewRelated, ReviewSubmitted, ReviewThread, ReviewThreads, RunMeta, SecurityReview } from '../../../../../shared/api';
+import type { DiffFile, DiffHunk, DiffLine, GuidePoint, ReviewDiff, ReviewGuide, ReviewLocate, ReviewPrDetail, ReviewRelated, ReviewThread, ReviewThreads, RunMeta, SecurityReview } from '../../../../../shared/api';
 import { RouterLink } from '@angular/router';
 import { guideLink } from '../factory/factory.util';
 import { ApiService } from '../../core/api.service';
 import { ToastService } from '../../core/toast.service';
 import { ReviewActionsComponent } from './review-actions.component';
+import { ReviewDraftsService } from './review-drafts.service';
 import { OpenInMenuComponent } from './open-in-menu.component';
 import { ReviewThreadComponent } from './review-thread.component';
 import { type OpenInTarget, localLine, locateQuery, menuItems, oldSideLine } from './open-in.util';
-import { type DraftComment, type HunkGroup, draftsKey, groupHunks, hunkLabel, lineKey, noHunkLabel, progressKey } from './review-guide.util';
+import { type DraftComment, type HunkGroup, groupHunks, hunkLabel, lineKey, noHunkLabel, progressKey } from './review-guide.util';
 import { lineLabel, placeThreads, rowKey, threadsForDiff, threadsWaiting } from './review-threads.util';
 
 /** How often an open guided review checks whether the PR has new commits. */
@@ -27,9 +28,10 @@ type Chapter = typeof CHAPTERS[number];
  * right, grouped by what each hunk is for rather than by file. Links in the guide jump to their
  * hunks. Ticked chapters are kept in this browser per commit, so a long review can be resumed.
  *
- * A line of the diff can take a comment: drafts are kept in this browser until posted together as
- * one review, and "Ask agent to change this" posts one and starts a run that makes the change on
- * the PR's branch. When the PR gets new commits (that run's push, say), the page reloads them.
+ * A line of the diff can take a comment: drafts are kept in this browser until they're posted with
+ * the rest of the review from the Your review panel (one review), and "Ask agent to change this"
+ * posts one and starts a run that makes the change on the PR's branch. When the PR gets new
+ * commits (that run's push, say), the page reloads them.
  *
  * A file's name and a line's numbers open a menu to read that file in Explore, in VS Code or on
  * GitHub at that line; the server picks the local copy (a worktree on the PR's branch, else the
@@ -73,7 +75,7 @@ type Chapter = typeof CHAPTERS[number];
       @if (detail(); as d) { <a class="btn sm" [href]="d.url" target="_blank" rel="noopener">Open on GitHub</a> }
     </div>
     @if (detail(); as d) {
-      <dash-review-actions class="panel acts" [repo]="repo()" [number]="number()" [detail]="d" [mine]="isMine()" [hold]="hold()" (changed)="refreshDetail()" (merged)="merged.emit()" />
+      <dash-review-actions class="panel acts" [repo]="repo()" [number]="number()" [detail]="d" [mine]="isMine()" [hold]="hold()" [guided]="true" (changed)="reviewed()" (merged)="merged.emit()" />
     }
     @if (drafts().length) {
       <div class="drafts panel">
@@ -82,9 +84,9 @@ type Chapter = typeof CHAPTERS[number];
           <span class="warn">{{ staleDrafts() }} written on an older commit: their lines may have moved. Check them in the diff, then</span>
           <button class="btn sm" type="button" (click)="keepDrafts()">Keep them for this commit</button>
         } @else {
-          <button class="btn primary sm" type="button" (click)="postDrafts()" [disabled]="posting() || !diff()">{{ posting() ? 'Posting…' : 'Post as a review' }}</button>
+          <button class="btn primary sm" type="button" (click)="actions()?.finishReview()">Finish your review</button>
         }
-        <button class="linkish" type="button" (click)="clearDrafts()" [disabled]="posting()">Discard</button>
+        <button class="linkish" type="button" (click)="clearDrafts()">Discard</button>
       </div>
     }
 
@@ -316,13 +318,14 @@ export class ReviewGuideComponent {
   readonly makingSec = signal(false);
   readonly done = signal<Record<string, boolean>>({});
   readonly lit = signal<string | null>(null);
+  private readonly store = inject(ReviewDraftsService);
+  private readonly actions = viewChild(ReviewActionsComponent);
   /** Line comments not posted yet, kept in this browser per PR. */
-  readonly drafts = signal<DraftComment[]>([]);
+  readonly drafts = computed(() => this.store.drafts(this.repo(), this.number())());
   readonly composing = signal<string | null>(null);
   /** The commit whose diff the open comment was started on. */
   private composeSha: string | null = null;
   composeText = '';
-  readonly posting = signal(false);
   readonly asking = signal(false);
   /** The short commit the page reloaded to when the PR got new commits, for a moment. */
   readonly moved = signal<string | null>(null);
@@ -468,31 +471,18 @@ export class ReviewGuideComponent {
     // Stamped with the commit it was started on: a refresh while typing makes it a stale draft to check.
     const sha = this.composeSha || this.diff()?.sha;
     if (!body || !sha) return;
-    this.saveDrafts([...this.drafts(), { path, line, body, sha }]);
+    this.store.save(this.repo(), this.number(), [...this.drafts(), { path, line, body, sha }]);
     this.composeText = '';
     this.composing.set(null);
   }
 
-  removeDraft(c: DraftComment): void { this.saveDrafts(this.drafts().filter((d) => d !== c)); }
+  removeDraft(c: DraftComment): void { this.store.save(this.repo(), this.number(), this.drafts().filter((d) => d !== c)); }
   /** The reviewer checked the older drafts against this commit's diff: they're for this commit now. */
-  keepDrafts(): void { const sha = this.diff()?.sha; if (sha) this.saveDrafts(this.drafts().map((d) => ({ ...d, sha }))); }
-  clearDrafts(): void { this.saveDrafts([]); }
+  keepDrafts(): void { const sha = this.diff()?.sha; if (sha) this.store.keepFor(this.repo(), this.number(), sha); }
+  clearDrafts(): void { this.store.clear(this.repo(), this.number()); }
 
-  async postDrafts(): Promise<void> {
-    const sha = this.diff()?.sha;
-    if (!sha || !this.drafts().length || this.staleDrafts()) return;
-    this.posting.set(true);
-    try {
-      // A review takes at most 100; the rest stay for the next one. Only the ones sent are removed.
-      const batch = this.drafts().slice(0, 100);
-      const comments = batch.map(({ path, line, body }) => ({ path, line, body }));
-      const r = await this.api.post<ReviewSubmitted>('/api/reviews/submit', { repo: this.repo(), number: this.number(), event: 'COMMENT', body: '', sha, comments });
-      this.saveDrafts(this.drafts().filter((d) => !batch.includes(d)));
-      void this.refreshThreads();
-      this.toast.show(`Posted ${r.comments} line ${r.comments === 1 ? 'comment' : 'comments'}${r.movedToBody ? ` (${r.movedToBody} in the review's text: their lines aren't in the diff)` : ''}.`);
-    } catch (e) { this.toast.error(`Couldn't post: ${(e as Error).message}`); }
-    finally { this.posting.set(false); }
-  }
+  /** A review was posted from the panel: read the PR's reviews and its threads (the new comments) again. */
+  reviewed(): void { void this.refreshDetail(); void this.refreshThreads(); }
 
   /** Posts the comment and starts a run that makes the change on the PR's branch. */
   async askChange(path: string, line: number): Promise<void> {
@@ -514,18 +504,6 @@ export class ReviewGuideComponent {
       else this.toast.error(`Comment posted, but no run started: ${r.launchError}`);
     } catch (e) { this.toast.error(`Couldn't ask: ${(e as Error).message}`); }
     finally { this.asking.set(false); }
-  }
-
-  private saveDrafts(d: DraftComment[]): void {
-    this.drafts.set(d);
-    try { localStorage.setItem(draftsKey(this.repo(), this.number()), JSON.stringify(d)); } catch {}
-  }
-
-  private loadDrafts(): void {
-    try {
-      const d = JSON.parse(localStorage.getItem(draftsKey(this.repo(), this.number())) || '[]');
-      this.drafts.set(Array.isArray(d) ? d.filter((x) => x && typeof x.path === 'string' && Number.isInteger(x.line) && typeof x.body === 'string') : []);
-    } catch { this.drafts.set([]); }
   }
 
   /** Reloads when the PR's head moved since the diff was read (keeping drafts and the scroll). */
@@ -567,7 +545,7 @@ export class ReviewGuideComponent {
       this.api.get<ReviewRelated | null>(`/api/reviews/related?repo=${encodeURIComponent(repo)}&number=${n}`).then((r) => { if (gen === this.gen) this.related.set(r); }).catch(() => {});
       for (const s of [this.detail, this.diff, this.guide, this.security, this.threads]) (s as any).set(null);
       this.done.set({});
-      this.loadDrafts();
+      this.store.reload(repo, n);
     }
     // A guide or security review being written was for the old load: its result is dropped, so it stops "writing".
     this.makingGuide.set(false); this.makingSec.set(false);
