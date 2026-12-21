@@ -428,18 +428,23 @@ export class ReviewGuideComponent {
   threadsAt(path: string, l: DiffLine): ReviewThread[] { return this.placed().at.get(rowKey(path, l)) || []; }
 
   /** Reads the PR's review threads again (after the person's own post, a thread's change, or on the timer). */
-  async refreshThreads(): Promise<void> { await this.loadThreads(this.gen); }
+  async refreshThreads(): Promise<void> { await this.loadThreads(this.gen, false); }
 
   /**
    * Reads the threads for load `gen`. An answer for an older load, or from a read that a newer one
    * started after, is dropped (a slow read mustn't undo a resolve or a reply); a failed read keeps what's shown.
+   * Threads read at a newer head than the diff on screen (a push the 30 s head check hasn't seen yet)
+   * don't show against the old lines: a read outside load() then reloads for the new commit at once.
    */
-  private async loadThreads(gen: number): Promise<void> {
+  private async loadThreads(gen: number, fromLoad: boolean): Promise<void> {
     const seq = ++this.threadsSeq;
     const current = () => gen === this.gen && seq === this.threadsSeq;
     try {
       const t = await this.api.get<ReviewThreads>(`/api/reviews/threads?repo=${encodeURIComponent(this.repo())}&number=${this.number()}`);
-      if (current()) { this.threads.set(t); this.threadsErr.set(null); }
+      if (!current()) return;
+      this.threads.set(t); this.threadsErr.set(null);
+      const shown = this.diff()?.sha;
+      if (!fromLoad && t.head && shown && t.head !== shown) void this.checkHead();
     } catch (e) { if (current()) this.threadsErr.set((e as Error).message); }
   }
 
@@ -559,7 +564,7 @@ export class ReviewGuideComponent {
     this.makingGuide.set(false); this.makingSec.set(false);
     this.diffErr.set(null); this.guideErr.set(null); this.secErr.set(null); this.threadsErr.set(null);
     const q = `repo=${encodeURIComponent(repo)}&number=${n}`;
-    void this.loadThreads(gen);
+    void this.loadThreads(gen, true);
     this.api.get<ReviewPrDetail>(`/api/reviews/pr?${q}`).then((d) => { if (gen === this.gen) { this.detail.set(d); this.loadProgress(d.sha); } }).catch(() => {});
     // On a refresh, the new commit's (or none yet) replaces the old one when it arrives.
     // A failed read on a refresh clears the old commit's result rather than leaving it against new code.

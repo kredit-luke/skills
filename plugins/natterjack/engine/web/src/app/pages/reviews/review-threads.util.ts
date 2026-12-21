@@ -78,14 +78,17 @@ export function lineLabel(t: Pick<ReviewThread, 'path' | 'originalLine' | 'origi
   return `${t.path}:${start}${t.originalLine}`;
 }
 
+/** Code (fenced blocks, then inline spans) kept as written; complete HTML comments; image openers. */
+const CLEAN_RE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)|<!--[\s\S]*?-->|!\[([^\]]*)\]\(/g;
+
 /**
- * A comment's markdown made safe to render: HTML comments go (bots hide state in big ones), and
- * images become plain links, so a comment can't make the page fetch from somewhere.
+ * A comment's markdown made safe to render: complete HTML comments go (bots hide state in big
+ * ones), and images become plain links, so a comment can't make the page fetch from somewhere.
+ * Code is left as written, and a lone `<!--` stays (the renderer shows it as text).
  */
 export function cleanBody(body: string): string {
   return String(body || '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!--[\s\S]*$/, '')
-    .replace(/!\[([^\]]*)\]\(/g, (_m, alt: string) => `[${alt || 'image'}](`)
+    .replace(CLEAN_RE, (_m, code: string | undefined, alt: string | undefined) =>
+      code ?? (alt !== undefined ? `[${alt || 'image'}](` : ''))
     .trim();
 }

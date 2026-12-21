@@ -268,8 +268,11 @@ function fakeThreadsGh(opts: { state?: string; pages?: any[][]; commentPages?: R
     posts.push({ args, input: body });
     return (opts.post || (() => ({})))(body);
   };
-  const r = new Reviews({ ledgerDir: ledger(), gh, ghText: async () => "", ghPost, ask: async () => "x", codeHost: () => ({ kind: "github", orgs: ["acme"] }) });
-  return { r, calls, posts };
+  // Thread reads go through ghText (its buffer is large); the small ownership check through gh.
+  const textCalls: string[][] = [];
+  const ghText = async (args: string[]) => { textCalls.push(args); return JSON.stringify(await gh(args)); };
+  const r = new Reviews({ ledgerDir: ledger(), gh, ghText, ghPost, ask: async () => "x", codeHost: () => ({ kind: "github", orgs: ["acme"] }) });
+  return { r, calls, posts, textCalls };
 }
 
 test("threads: maps GitHub's review threads, bot authors included", async () => {
@@ -313,6 +316,7 @@ test("threads: pages through threads, and through a thread's comments past the f
   assert.match(q(f.calls[0]), /reviewThreads\(first:25,/);
   assert.match(q(f.calls[0]), /comments\(first:20\)/);
   assert.match(q(f.calls.find((c) => c.includes("id=T5"))!), /comments\(first:50,/);
+  assert.equal(f.textCalls.length, 4,"every thread read goes through ghText, whose buffer is large");
 });
 
 test("threads: a PR that isn't open has none", async () => {

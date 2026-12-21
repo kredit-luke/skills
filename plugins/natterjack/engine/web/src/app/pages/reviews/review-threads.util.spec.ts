@@ -114,9 +114,15 @@ describe('lineLabel', () => {
 });
 
 describe('cleanBody', () => {
-  it('strips HTML comments, including big multi-line ones and an unclosed one', () => {
+  it('strips complete HTML comments, including big multi-line ones', () => {
     expect(cleanBody('Fix this.<!-- bot state: {"a":1}\nmore -->\nThanks')).toBe('Fix this.\nThanks');
-    expect(cleanBody('Real text <!-- never closed')).toBe('Real text');
+  });
+
+  it('keeps the text after a lone <!--, and comments or images written in code', () => {
+    expect(cleanBody('Use `<!--` to open the marker, then add the ticket id below')).toBe('Use `<!--` to open the marker, then add the ticket id below');
+    expect(cleanBody('Real text <!-- never closed')).toBe('Real text <!-- never closed');
+    expect(cleanBody('Wrap it: `<!-- id -->` then ![x](u)')).toBe('Wrap it: `<!-- id -->` then [x](u)');
+    expect(cleanBody('```html\n<!-- keep -->\n![a](b)\n```\n<!-- drop -->ok')).toBe('```html\n<!-- keep -->\n![a](b)\n```\nok');
   });
 
   it('turns images into plain links so nothing is fetched', () => {

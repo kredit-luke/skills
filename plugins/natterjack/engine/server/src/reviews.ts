@@ -613,6 +613,11 @@ export class Reviews {
     return { merged: true };
   }
 
+  /** gh's JSON answer through ghText, whose buffer is large (a page of threads with bot comments can pass gh's 4 MB). */
+  private async ghJsonBig(args: string[]): Promise<any> {
+    return JSON.parse((await this.deps.ghText(args)) || "null");
+  }
+
   /**
    * The PR's review threads, read live through GraphQL as the person (no cache: threads change
    * without new commits). A PR that isn't open has none: the Reviews page only shows open ones.
@@ -624,7 +629,7 @@ export class Reviews {
     let after: string | null = null;
     let head: string | null = null;
     for (let page = 0; page < THREAD_PAGES; page++) {
-      const res: any = await this.deps.gh(["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`,
+      const res: any = await this.ghJsonBig(["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`,
         ...(after ? ["-f", `after=${after}`] : [])]);
       const pr = res?.data?.repository?.pullRequest;
       if (!pr) throw Object.assign(new Error("That pull request wasn't found."), { status: 404 });
@@ -634,7 +639,7 @@ export class Reviews {
         const t = mapThread(node);
         let info = node.comments?.pageInfo;
         for (let cp = 0; info?.hasNextPage && info.endCursor && cp < THREAD_PAGES; cp++) {
-          const more: any = await this.deps.gh(["api", "graphql", "-f", `query=${THREAD_COMMENTS_QUERY}`, "-f", `id=${t.id}`, "-f", `after=${info.endCursor}`]);
+          const more: any = await this.ghJsonBig(["api", "graphql", "-f", `query=${THREAD_COMMENTS_QUERY}`, "-f", `id=${t.id}`, "-f", `after=${info.endCursor}`]);
           const c = more?.data?.node?.comments;
           t.comments.push(...((c && c.nodes) || []).filter(Boolean).map(mapComment));
           info = c?.pageInfo;
