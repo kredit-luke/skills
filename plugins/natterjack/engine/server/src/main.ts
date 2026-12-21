@@ -42,7 +42,7 @@ import { IMPLEMENT_PROMPT, REPLYABLE, RunManager, TERMINAL_QUIET_MS, httpError, 
 import { claudeDir, findSession, forkSession, isInside, listSessions as listTerminalSessions, suggestFolders, type SessionInfo } from "./sessions.ts";
 import { Deck } from "./deck.ts";
 import { Routines, Scheduler, describeSchedule, type FireOutcome } from "./routines.ts";
-import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, botTag, builderPrompt, effectiveImplementBot, iconPrompt, launchBotPlan, sharePrompt, svgFromAnswer } from "./bots.ts";
+import { Bots, ICON_MAX_BYTES, autoCreatesRoutine, botPrompt, botTag, builderPrompt, effectiveImplementBot, iconPrompt, implementBotToSave, launchBotPlan, sharePrompt, svgFromAnswer } from "./bots.ts";
 import { JiraTriggers } from "./bot-triggers.ts";
 import { TRANSCRIBE_MAX_BYTES, WHISPER_MODELS, Whisper, pickModel, whisperInstallCommand, whisperPrompt } from "./whisper.ts";
 import { hardware } from "./hardware.ts";
@@ -1576,15 +1576,12 @@ function launchRun(body: LaunchRequest, trigger: string, extra: { addDirs?: stri
   return meta;
 }
 
-/**
- * Saves the bot your next Implement starts on (deck.ts issues.implementBot; "" = no bot). A launch on
- * what the dialog offered anyway saves nothing, so an untouched default never becomes your choice and
- * a later change to factory.json intake.bot still reaches you. A failed save never fails the launch.
- */
+/** Saves the bot your next Implement starts on (bots.ts implementBotToSave). A failed save never fails the launch. */
 function rememberImplementBot(id: string): void {
-  if ((id || null) === implementBotView()) return;
+  const next = implementBotToSave(id, deck.personal().issues.implementBot, implementBotView());
+  if (next === undefined) return;
   try {
-    deck.savePersonal({ issues: { implementBot: id } }, { models: (m) => MODEL_RE.test(m) || isRoutedId(m), efforts: EFFORTS });
+    deck.savePersonal({ issues: { implementBot: next } }, { models: (m) => MODEL_RE.test(m) || isRoutedId(m), efforts: EFFORTS });
     live.refresh("deck");
   } catch (e) {
     console.warn(`Couldn't save your Implement bot: ${(e as Error).message}`);

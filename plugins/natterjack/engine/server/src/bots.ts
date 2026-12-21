@@ -424,6 +424,18 @@ export function effectiveImplementBot(remembered: string | undefined, intakeBot:
 }
 
 /**
+ * What an Implement launch from the dialog saves as your issues.implementBot: undefined to leave it,
+ * null to clear it, or the pick ("" = no bot). `offered` is what the dialog started on
+ * (effectiveImplementBot). A launch on that default isn't a choice, so a later change to the intake
+ * bot still reaches you; it does clear a remembered bot the dialog skipped (gone or broken), so that
+ * one can't come back later over the bot you launched on.
+ */
+export function implementBotToSave(pick: string, stored: string | undefined, offered: string | null): string | null | undefined {
+  if ((pick || null) !== offered) return pick;
+  return stored === undefined || (stored || null) === offered ? undefined : null;
+}
+
+/**
  * What a bot run's system prompt gets on every turn (RunMeta.extraPrompt): who it is, its
  * instructions, and its memory file. The run reads and updates that file itself, so a later
  * turn always sees the latest. `memoryFile` is in a folder the run may write (--add-dir).

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Deck } from "../src/deck.ts";
-import { effectiveImplementBot, launchBotPlan } from "../src/bots.ts";
+import { effectiveImplementBot, implementBotToSave, launchBotPlan } from "../src/bots.ts";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dash-implement-bot-"));
 after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} });
@@ -103,4 +103,25 @@ test("launchBotPlan: only a person's launch from the dialog that made a choice i
   for (const trigger of ["routine:nightly", "jira:engineer", "factory", "factory-auto", "issues", "meetings"]) {
     assert.equal(launchBotPlan("implement", "implement", undefined, trigger).remember, false, trigger);
   }
+});
+
+// ------------------------------------------------------------ what a launch saves
+
+test("implementBotToSave: a pick other than the dialog's default is saved, no bot (\"\") too", () => {
+  assert.equal(implementBotToSave("engineer", undefined, null), "engineer");
+  assert.equal(implementBotToSave("", "engineer", "engineer"), "");
+  assert.equal(implementBotToSave("", undefined, "intake"), "");
+  assert.equal(implementBotToSave("other", "engineer", "engineer"), "other");
+});
+
+test("implementBotToSave: launching on the default saves nothing, so intake.bot changes still reach you", () => {
+  assert.equal(implementBotToSave("", undefined, null), undefined);
+  assert.equal(implementBotToSave("intake", undefined, "intake"), undefined);
+  assert.equal(implementBotToSave("engineer", "engineer", "engineer"), undefined);
+  assert.equal(implementBotToSave("", "", null), undefined);
+});
+
+test("implementBotToSave: on the default, a remembered bot the dialog skipped (gone or broken) is cleared", () => {
+  assert.equal(implementBotToSave("intake", "broken", "intake"), null);
+  assert.equal(implementBotToSave("", "gone", null), null);
 });
