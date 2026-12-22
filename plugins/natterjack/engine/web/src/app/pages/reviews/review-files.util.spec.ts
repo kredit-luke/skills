@@ -36,6 +36,10 @@ describe('fileTag', () => {
   it('counts a hunk the guide leaves out as supporting, so the file is not generated', () => {
     expect(fileTag(two('h1', 'h9'), { tags: { h1: 'generated' } })).toBe('supporting');
   });
+  it('keeps a lockfile generated when the guide left it out, unless it says core', () => {
+    expect(fileTag(file('package-lock.json'), { tags: { 'h-package-lock.json': 'supporting' } })).toBe('generated');
+    expect(fileTag(file('package-lock.json'), { tags: { 'h-package-lock.json': 'core' } })).toBe('core');
+  });
   it('goes by the path without a guide, or without hunks', () => {
     expect(fileTag(file('package-lock.json'), null)).toBe('generated');
     expect(fileTag(file('src/a.ts'), null)).toBeNull();

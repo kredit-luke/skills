@@ -579,14 +579,16 @@ export class Reviews {
     if (typeof r.sha !== "string" || !/^[0-9a-f]{7,40}$/i.test(r.sha)) throw Object.assign(new Error("Which commit you reviewed is missing."), { status: 400 });
     const d = await this.view(r.repo, r.number, "headRefOid");
     if (d.headRefOid !== r.sha) throw Object.assign(new Error("The PR changed since you reviewed it (new commits). Reload to review the new changes."), { status: 409 });
-    const diff = await this.diffAt(r.repo, r.number, d.headRefOid);
+    const given = Array.isArray(r.comments) ? r.comments.slice(0, 100) : [];
+    // Only line comments need the diff: a verdict alone goes through on a PR whose diff can't be read (too big, say).
+    const files = given.length ? (await this.diffAt(r.repo, r.number, d.headRefOid)).files : [];
     const comments: { path: string; line: number; side: "RIGHT"; body: string }[] = [];
     const moved: string[] = [];
-    for (const c of Array.isArray(r.comments) ? r.comments.slice(0, 100) : []) {
+    for (const c of given) {
       const body = String(c?.body || "").trim().slice(0, 60_000);
       if (!body) continue;
       const line = Number(c.line);
-      if (typeof c.path === "string" && Number.isInteger(line) && lineOnDiff(diff.files, c.path, line)) comments.push({ path: c.path, line, side: "RIGHT", body });
+      if (typeof c.path === "string" && Number.isInteger(line) && lineOnDiff(files, c.path, line)) comments.push({ path: c.path, line, side: "RIGHT", body });
       else moved.push(c.path ? `**${c.path}${Number.isInteger(line) && line > 0 ? `:${line}` : ""}**\n\n${body}` : body);
     }
     const text = [String(r.body || "").trim(), ...moved].filter(Boolean).join("\n\n---\n\n").slice(0, 65_000);

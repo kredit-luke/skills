@@ -27,11 +27,14 @@ export function pathTag(path: string): 'generated' | 'test' | null {
 /**
  * A file's tag: the strongest of its hunks' in the guide (a hunk the guide leaves out is
  * supporting), so one hand-written hunk keeps a file from counting as generated. Without a
- * guide, or for a file with no hunks, what its path says.
+ * guide, or for a file with no hunks, what its path says. A lockfile or generated client stays
+ * generated unless the guide calls some of it core: guides leave out hunks of long diffs.
  */
 export function fileTag(f: Pick<DiffFile, 'path' | 'hunks'>, guide: Pick<ReviewGuide, 'tags'> | null): HunkTag | null {
-  if (!guide || !f.hunks.length) return pathTag(f.path);
+  const path = pathTag(f.path);
+  if (!guide || !f.hunks.length) return path;
   const has = new Set(f.hunks.map((h) => guide.tags[h.id] || 'supporting'));
+  if (path === 'generated' && !has.has('core')) return path;
   return TAGS.find((t) => has.has(t)) ?? null;
 }
 

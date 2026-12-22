@@ -459,8 +459,8 @@ export class ReviewViewComponent {
   /** Ticking a file closes it, un-ticking opens it (a generated one, or one too many, stays closed). */
   setViewed(path: string, on: boolean): void {
     const key = viewedKey(this.repo(), this.number());
-    // From what's stored now: another tab may have ticked other files.
-    const raw = withViewed(lsGet(key) || null, path, on ? this.prints().get(path) ?? null : null);
+    // From what's stored now: another tab may have ticked other files (or this page's own, when the browser stores nothing).
+    const raw = withViewed(lsGet(key) || this.ticks(), path, on ? this.prints().get(path) ?? null : null);
     lsSet(key, raw);
     this.ticks.set(raw);
     this.setOpen(path, null);
@@ -574,14 +574,15 @@ export class ReviewViewComponent {
 
   /** Reloads when the PR's head moved since the diff was read (keeping drafts and the scroll). */
   private async checkHead(): Promise<void> {
-    const have = this.diff()?.sha;
+    // Without a diff (it can't be read), the commit of the details shown.
+    const have = this.diff()?.sha ?? (this.diffErr() ? this.detail()?.sha : null);
     if (!have || document.hidden) return;
     const gen = this.gen;
     try {
       const d = await this.api.get<{ sha: string }>(`/api/reviews/head?repo=${encodeURIComponent(this.repo())}&number=${this.number()}`);
       if (gen !== this.gen || !d.sha || d.sha === have) return;
       await this.load(this.repo(), this.number(), true);
-      if (this.diff()?.sha !== d.sha) return; // the new diff didn't load: the page says so, and the next check tries again
+      if (this.diff() && this.diff()!.sha !== d.sha) return; // the new diff didn't load: the page says so, and the next check tries again
       this.moved.set(d.sha.slice(0, 7));
       if (this.movedTimer) clearTimeout(this.movedTimer);
       this.movedTimer = setTimeout(() => this.moved.set(null), 15_000);
