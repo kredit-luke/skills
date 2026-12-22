@@ -244,7 +244,7 @@ const DECISIONS: Record<string, { label: string; cls: string }> = {
     @media (max-width: 1000px) {
       :host { --rv-bar: 0px; }
       .split { grid-template-columns: minmax(0, 1fr); }
-      .side { position: static; max-height: none; }
+      .side { position: static; max-height: 45vh; }
       .bar { position: static; flex-wrap: wrap; }
       .head { flex-wrap: wrap; }
       .ttl { flex-basis: 100%; order: 2; }
