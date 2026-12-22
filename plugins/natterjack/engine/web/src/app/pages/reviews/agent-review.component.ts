@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { AgentFinding, AgentId, AgentReview } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
@@ -119,7 +119,9 @@ export class AgentReviewComponent {
   readonly pickCount = computed(() => this.picks().length);
 
   constructor() {
-    effect(() => { this.sha(); this.load(this.repo(), this.number()); });
+    // Untracked: load() reads the review it replaces, and an effect that depended on it would clear
+    // and read again every review that arrives.
+    effect(() => { this.sha(); const repo = this.repo(), n = this.number(); untracked(() => { void this.load(repo, n); }); });
     // Another tab posted findings from this review: mark them here too, so they can't go twice.
     const onStorage = (e: StorageEvent) => { if (e.key === postedKey(this.repo(), this.number())) this.syncPosted(e.newValue); };
     try { window.addEventListener('storage', onStorage); } catch { /* no window (tests) */ }

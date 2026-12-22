@@ -8,7 +8,7 @@ import { relTime } from '../../core/util';
 import { cleanBody, toggleAction, withReply, withState } from './review-threads.util';
 
 /**
- * One GitHub review thread under its line of the guided review's diff: its comments in order,
+ * One GitHub review thread under its line of the review's diff: its comments in order,
  * a reply box, and Resolve / Reopen when GitHub lets the person (the PR's author, or write
  * access). A resolved thread shows as one line until opened. Comment bodies are untrusted: they
  * go through cleanBody and the escaped markdown renderer, never GitHub's HTML.

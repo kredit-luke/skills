@@ -3,7 +3,7 @@ import { parseDrafts, withoutSent } from './review-drafts.util';
 import { type DraftComment, draftsKey } from './review-guide.util';
 
 /**
- * Each PR's draft line comments, kept in this browser until they're posted: Guided review writes
+ * Each PR's draft line comments, kept in this browser until they're posted: the diff writes
  * them (a line's "Add to review"), the Your review panel lists and posts them. Every change starts
  * from what's stored now, and another tab's changes show here (the storage event), so a draft
  * posted or removed in one tab can't come back from another.

@@ -1,5 +1,5 @@
 /**
- * The guided review's "open this file" menu: Explore, VS Code and GitHub, for a file of the
+ * The review diff's "open this file" menu: Explore, VS Code and GitHub, for a file of the
  * PR's diff at one of its lines. Pure functions; the copy that opens locally comes from
  * GET /api/reviews/locate (ReviewLocate).
  *
