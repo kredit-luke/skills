@@ -5,7 +5,7 @@ const WIDTH = 320;
 const HEIGHT = 190;
 
 /**
- * The guided review's "open this file" popover: Open in Explore / in VS Code / on GitHub, each
+ * The review diff's "open this file" popover: Open in Explore / in VS Code / on GitHub, each
  * saying which copy opens (or why it can't). Placed like the app's Advanced panel (fixed, from
  * the trigger's position), with the keyboard of a menu: focus starts on the first item,
  * ArrowUp/ArrowDown/Home/End move, Escape or Tab close and give focus back to the trigger, and

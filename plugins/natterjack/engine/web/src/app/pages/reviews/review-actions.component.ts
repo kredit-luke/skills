@@ -11,7 +11,7 @@ import { YourReviewComponent } from './your-review.component';
 import type { FindingPick } from './your-review.util';
 
 /**
- * What a reviewer can do with a pull request, shared by the detail panel and the guided review:
+ * What a reviewer can do with a pull request (the review view's Review tab):
  * ask an agent for a review (its findings show below), write their review (line comments, picked
  * findings, an overall comment and a verdict, posted as one review), and merge.
  * Content projected in goes at the start of the button row; `[trail]` content at its end.
@@ -59,7 +59,7 @@ import type { FindingPick } from './your-review.util';
     }
 
     @if (d().state === 'OPEN' && !merged()) {
-      <dash-your-review [repo]="repo()" [number]="number()" [detail]="d()" [mine]="mine()" [hold]="hold()" [guided]="guided()" [picks]="picks()" (submitted)="reviewed($event)" (unpick)="agentReview()?.unpick($event)" />
+      <dash-your-review [repo]="repo()" [number]="number()" [detail]="d()" [mine]="mine()" [hold]="hold()" [picks]="picks()" (submitted)="reviewed($event)" (unpick)="agentReview()?.unpick($event)" />
     }
 
     <dash-agent-review [repo]="repo()" [number]="number()" [sha]="d().sha" />
@@ -88,8 +88,6 @@ export class ReviewActionsComponent {
   readonly mine = input(false);
   /** Why submitting a review and merging wait (e.g. the diff shown isn't this commit's yet); null when they don't. */
   readonly hold = input<string | null>(null);
-  /** Shown in Guided review, where the review panel's drafts from an older commit can be checked against the diff. */
-  readonly guided = input(false);
   /** A review was posted: the PR's checks and reviews should be read again. */
   readonly changed = output<void>();
   /** The PR merged. */
@@ -155,7 +153,7 @@ export class ReviewActionsComponent {
     this.changed.emit();
   }
 
-  /** Brings the review panel into view (Guided review's "Finish your review"). */
+  /** Brings the review panel into view (the diff's "Finish your review"). */
   finishReview(): void { this.yourReview()?.focus(); }
 
   startMerge(): void {

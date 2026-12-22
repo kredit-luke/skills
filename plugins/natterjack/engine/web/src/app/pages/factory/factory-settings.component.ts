@@ -364,7 +364,7 @@ export class FactorySettingsComponent implements OnInit {
     review: 'An adversarial review of each repo that changed.',
     security: 'Scanners and an agent security review of the diff.',
     qa: 'Drive the app in a browser for UI changes.',
-    guide: 'Write the guided review for the people who review the PR.',
+    guide: 'Write the guide (the order to read the PR in) for the people who review it.',
     pr: 'Commit and open the PRs.',
     approve: 'The Approver rates the risk.',
     merge: 'Merge once the merge gate passes.',

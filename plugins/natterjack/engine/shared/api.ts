@@ -989,7 +989,7 @@ export interface ReviewPrDetail {
   summary: ReviewSummary | null;
 }
 
-/** What a hunk is for, in a guided review: core carries the behaviour; the rest is collapsed by default. */
+/** What a hunk is for, as a PR's guide tags it: core carries the behaviour. Files that are all generated are collapsed by default. */
 export type HunkTag = 'core' | 'supporting' | 'test' | 'generated' | 'formatting';
 
 /** One line of a hunk: t is '+', '-' or ' '; old/new are its line numbers on each side. */

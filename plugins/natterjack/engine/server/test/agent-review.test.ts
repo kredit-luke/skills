@@ -100,13 +100,14 @@ function setup() {
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
   let onReview: (() => void) | null = null;
+  const down = { diff: false };
   const r = new Reviews({
-    ledgerDir: dir, gh, ghText: async () => DIFF, ask: async () => "s", askDeep: async () => "{}",
+    ledgerDir: dir, gh, ghText: async () => { if (down.diff) throw new Error("diff exceeded the maximum number of lines"); return DIFF; }, ask: async () => "s", askDeep: async () => "{}",
     codeHost: () => ({ kind: "github", orgs: [] }),
     review: async (run) => { runs.push(run); onReview?.(); return '{"summary":"One problem.","findings":[{"category":"performance","severity":"high","title":"SELECT *","text":"Name the columns.","file":"src/db.ts","line":11}]}'; },
     ghPost: async (args, input) => { posts.push({ args, input: JSON.parse(input) }); return { html_url: "https://github.com/acme/api/pull/7#review-1", state: JSON.parse(input).event === "APPROVE" ? "APPROVED" : "COMMENTED" }; },
   });
-  return { r, runs, posts, head, pushDuringReview: (sha: string) => { onReview = () => { head.sha = sha; }; } };
+  return { r, runs, posts, head, down, pushDuringReview: (sha: string) => { onReview = () => { head.sha = sha; }; } };
 }
 
 test("Reviews.agentReview runs each agent once per commit and keeps each agent's review", async () => {
@@ -136,6 +137,16 @@ test("Reviews.agentReview keeps nothing when the PR got new commits while the ag
   pushDuringReview("def5678");
   await assert.rejects(r.agentReview("acme/api", 7, "claude", "Claude Code"), (e: any) => e.status === 409);
   assert.equal(await r.savedAgentReview("acme/api", 7, "claude"), null);
+});
+
+test("Reviews.submit posts a verdict alone when the PR's diff can't be read, and refuses line comments it can't place", async () => {
+  const { r, posts, down } = setup();
+  down.diff = true;
+  const send = (comments: any[]) => r.submit({ repo: "acme/api", number: 7, event: "APPROVE", body: "Read on GitHub", sha: SHA, comments });
+  await assert.rejects(send([{ path: "src/db.ts", line: 11, body: "x" }]), /maximum number of lines/);
+  assert.equal(posts.length, 0);
+  assert.equal((await send([])).state, "APPROVED");
+  assert.deepEqual([posts[0].input.commit_id, posts[0].input.event, posts[0].input.body], [SHA, "APPROVE", "Read on GitHub"]);
 });
 
 test("Reviews.submit posts on the reviewed commit and moves comments GitHub would refuse into the text", async () => {

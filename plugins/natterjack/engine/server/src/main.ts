@@ -2408,7 +2408,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       return sendJson(res, await reviews.detail(repo, number));
     }
     if (p === "/api/reviews/locate") {
-      // The local copy of a PR's file that Explore and VS Code open from the guided review. Reads git only.
+      // The local copy of a PR's file that Explore and VS Code open from a PR's diff. Reads git only.
       const repo = repoParam(q("repo"));
       if (!repo) return sendError(res, 400, "Invalid repo");
       return sendJson(res, await locateReviewFile({
@@ -2427,7 +2427,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       const repo = repoParam(q("repo"));
       const number = numberParam(q("number"));
       if (!repo || !number) return sendError(res, 400, "Invalid pull request");
-      // The guided review's check for new commits: one small read.
+      // An open PR's check for new commits: one small read.
       if (p === "/api/reviews/head") return sendJson(res, await reviews.head(repo, number));
       if (p === "/api/reviews/diff") return sendJson(res, await reviews.diff(repo, number));
       // The PR's review threads, read live as the person (GraphQL through gh).

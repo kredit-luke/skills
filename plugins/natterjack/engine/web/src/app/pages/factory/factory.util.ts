@@ -36,7 +36,7 @@ export function pipelineSteps(c: FactoryConfig): ({ kind: 'stage'; id: FactorySt
 }
 
 /**
- * The Reviews page's guided review of a factory PR (its query params), or null: only for an open
+ * The Reviews page's Guide tab for a factory PR (its query params), or null: only for an open
  * GitHub PR, which the Reviews page reads. A guide the review-guide skill posted shows there.
  */
 export function guideLink(pr: { url: string; state: string | null }): { repo: string; n: number; view: 'guide' } | null {

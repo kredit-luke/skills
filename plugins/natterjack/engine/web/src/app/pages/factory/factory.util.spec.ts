@@ -82,7 +82,7 @@ describe('splitLines', () => {
 });
 
 describe('guideLink', () => {
-  it('opens an open GitHub PR on the Reviews page, guided', () => {
+  it('opens an open GitHub PR on the Reviews page, at its guide', () => {
     expect(guideLink({ url: 'https://github.com/acme/api/pull/42', state: 'open' })).toEqual({ repo: 'acme/api', n: 42, view: 'guide' });
     expect(guideLink({ url: 'https://github.com/acme/api/pull/42/files', state: null })).toEqual({ repo: 'acme/api', n: 42, view: 'guide' });
   });

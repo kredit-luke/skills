@@ -1,6 +1,5 @@
 import { ChangeDetectionStrategy, Component, type ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
 import type { AgentFinding, ReviewEvent, ReviewPrDetail, ReviewSubmitted } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { placeOf, postedKey, withPosted } from './agent-review.util';
@@ -10,19 +9,19 @@ import { type FindingPick, MAX_COMMENTS, reviewPayload, sentLabel, splitAtLimit,
 
 /**
  * The reviewer's review of an open PR, posted to GitHub as one review: their draft line comments
- * (written in Guided review), the agent findings they picked, an overall comment and a verdict
+ * (written in the diff), the agent findings they picked, an overall comment and a verdict
  * (comment, approve or request changes). Drafts from an older commit wait until the reviewer has
- * checked them against the diff. Shown by ReviewActionsComponent, in the detail panel and in Guided review.
+ * checked them against the diff. Shown by ReviewActionsComponent.
  */
 @Component({
   selector: 'dash-your-review',
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="yours" #box tabindex="-1" aria-label="Your review">
       <h3>Your review</h3>
       @if (!drafts().length && !picks().length) {
-        <p class="faint">Comment on lines in {{ guided() ? 'the diff' : 'Guided review' }}, or pick an agent's findings: they're posted together with your overall comment and verdict.</p>
+        <p class="faint">Comment on lines in the diff, or pick an agent's findings: they're posted together with your overall comment and verdict.</p>
       }
       @if (drafts().length) {
         <h4>Line comments <span class="n">{{ drafts().length }}</span></h4>
@@ -50,8 +49,7 @@ import { type FindingPick, MAX_COMMENTS, reviewPayload, sentLabel, splitAtLimit,
       }
       @if (stale().drafts; as n) {
         <p class="warn">{{ n }} line {{ n === 1 ? 'comment was' : 'comments were' }} written on an older commit: {{ n === 1 ? 'its line' : 'their lines' }} may have moved.
-          @if (guided()) { Check them in the diff, then <button class="btn sm" type="button" (click)="keepDrafts()" [disabled]="sending() || !!hold()" [title]="hold() || ''">Keep them for this commit</button> }
-          @else { <a [routerLink]="[]" [queryParams]="{ view: 'guide' }" queryParamsHandling="merge">Check them in Guided review</a>. }
+          Check them in the diff, then <button class="btn sm" type="button" (click)="keepDrafts()" [disabled]="sending() || !!hold()" [title]="hold() || ''">Keep them for this commit</button>
         </p>
       }
       @if (stale().findings; as n) {
@@ -113,8 +111,6 @@ export class YourReviewComponent {
   readonly mine = input(false);
   /** Why submitting waits (e.g. the diff shown isn't this commit's yet); null when it doesn't. */
   readonly hold = input<string | null>(null);
-  /** Shown in Guided review, where drafts from an older commit can be checked against the diff. */
-  readonly guided = input(false);
   /** The agent findings picked and not posted yet. */
   readonly picks = input<FindingPick[]>([]);
   /** The review is on GitHub, with these findings. */
