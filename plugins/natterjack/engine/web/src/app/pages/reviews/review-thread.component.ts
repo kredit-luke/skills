@@ -111,9 +111,9 @@ export class ReviewThreadComponent {
   private readonly reply = computed(() => this.replies.for(this.thread().id));
   readonly replying = computed(() => this.reply().replying());
   readonly text = computed(() => this.reply().text());
-  readonly sending = signal(false);
+  readonly sending = computed(() => this.reply().sending());
   readonly busy = signal(false);
-  readonly err = signal<string | null>(null);
+  readonly err = computed(() => this.reply().err());
   private seq = 0;
   private gone = false;
 
@@ -121,8 +121,9 @@ export class ReviewThreadComponent {
 
   setText(s: string): void { this.reply().text.set(s); }
   setReplying(on: boolean): void { this.reply().replying.set(on); }
-  /** Tells the page, unless the file was closed meanwhile (an output can't be used then; the page reads the threads now and then anyway). */
-  private tell(): void { if (!this.gone) this.changed.emit(); }
+  private setErr(e: string | null): void { this.reply().err.set(e); }
+  /** Tells the page, also when the file was closed meanwhile (an output can't be used then). */
+  private tell(): void { if (this.gone) this.replies.settled.update((n) => n + 1); else this.changed.emit(); }
 
   /** Each comment's body made safe to render, worked out once per change of the thread (not on every redraw). */
   readonly cleaned = computed(() => new Map(this.local().comments.map((c) => [c.id, cleanBody(c.body)])));
@@ -142,8 +143,8 @@ export class ReviewThreadComponent {
     const mine: ReviewThreadComment = { id: tempId, author: this.viewer() || 'you', authorIsBot: false, body, createdAt: new Date().toISOString(), url: '', pending: false };
     this.local.update((t) => withReply(t, mine));
     this.setText('');
-    this.sending.set(true);
-    this.err.set(null);
+    this.reply().sending.set(true);
+    this.setErr(null);
     try {
       const c = await this.api.post<ReviewThreadComment>('/api/reviews/thread/reply', { repo: this.repo(), number: this.number(), threadId: this.local().id, body });
       this.local.update((t) => withReply(t, c, tempId));
@@ -153,9 +154,9 @@ export class ReviewThreadComponent {
       this.local.update((t) => ({ ...t, comments: t.comments.filter((x) => x.id !== tempId) }));
       if (!this.text()) this.setText(body);
       // A timeout can fail here after GitHub added the reply: the page reads the thread again, so it shows if it went through.
-      this.err.set(`Couldn't confirm the reply: ${(e as Error).message}. If it appears in the thread in a moment, it was posted; don't send it again.`);
+      this.setErr(`Couldn't confirm the reply: ${(e as Error).message}. If it appears in the thread in a moment, it was posted; don't send it again.`);
       this.tell();
-    } finally { this.sending.set(false); }
+    } finally { this.reply().sending.set(false); }
   }
 
   /** Resolves or reopens the thread on GitHub. */
@@ -163,12 +164,12 @@ export class ReviewThreadComponent {
     const a = this.action();
     if (!a || this.busy()) return;
     this.busy.set(true);
-    this.err.set(null);
+    this.setErr(null);
     try {
       const s = await this.api.post<ReviewThreadState>('/api/reviews/thread/resolve', { repo: this.repo(), number: this.number(), threadId: this.local().id, resolved: a === 'resolve' });
       this.local.update((t) => withState(t, s));
       this.tell();
-    } catch (e) { this.err.set(`Couldn't ${a === 'resolve' ? 'resolve' : 'reopen'}: ${(e as Error).message}`); }
+    } catch (e) { this.setErr(`Couldn't ${a === 'resolve' ? 'resolve' : 'reopen'}: ${(e as Error).message}`); }
     finally { this.busy.set(false); }
   }
 }

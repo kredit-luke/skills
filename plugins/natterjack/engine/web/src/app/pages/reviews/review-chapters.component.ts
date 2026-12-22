@@ -18,7 +18,7 @@ import { type Chapter, hunkLabel } from './review-guide.util';
     } @else if (!guide()) {
       <div class="pad">
         <p>A guide reads the pull request in order: what it's for, the core change, what it affects, the glue, risks and what to check. It's made with Claude (Sonnet) from the PR, its ticket and its diff, and kept for this commit.</p>
-        <button class="btn primary sm" type="button" (click)="write.emit(false)" [disabled]="!ready()">Write the guide</button>
+        <button class="btn primary sm" type="button" (click)="write.emit(false)" [disabled]="!sha()">Write the guide</button>
       </div>
     } @else {
       @let g = guide()!;
@@ -36,7 +36,7 @@ import { type Chapter, hunkLabel } from './review-guide.util';
             <div class="pt">
               <b>{{ p.title }}</b>
               <p>{{ p.text }}</p>
-              @if (p.hunks.length) {
+              @if (p.hunks.length && g.sha === sha()) {
                 <div class="links">@for (h of p.hunks; track h) { <button class="hl" type="button" (click)="jump.emit(h)">{{ label(h) }}</button> }</div>
               }
             </div>
@@ -57,7 +57,7 @@ import { type Chapter, hunkLabel } from './review-guide.util';
             <div class="pt">
               <b><span class="sev" [class]="f.severity">{{ f.severity }}</span> {{ f.title }}</b>
               <p>{{ f.text }}</p>
-              @if (f.hunks.length) { <div class="links">@for (h of f.hunks; track h) { <button class="hl" type="button" (click)="jump.emit(h)">{{ label(h) }}</button> }</div> }
+              @if (f.hunks.length && s.sha === sha()) { <div class="links">@for (h of f.hunks; track h) { <button class="hl" type="button" (click)="jump.emit(h)">{{ label(h) }}</button> }</div> }
             </div>
           }
           <button class="linkish" type="button" (click)="secure.emit(true)">Review again</button>
@@ -109,8 +109,8 @@ export class ReviewChaptersComponent {
   readonly detail = input<ReviewPrDetail | null>(null);
   /** The diff's files, to name the hunks a point is about. */
   readonly files = input<DiffFile[]>([]);
-  /** The diff is there, so a guide can be written for it. */
-  readonly ready = input(false);
+  /** The commit whose diff shows (null: none yet). Hunk ids are per commit, so links only show for a guide of the same one. */
+  readonly sha = input<string | null>(null);
   /** Write the guide, or review for security (true: again). */
   readonly write = output<boolean>();
   readonly secure = output<boolean>();

@@ -13,6 +13,7 @@ import { ReviewDraftsService } from './review-drafts.service';
 import { ReviewFilesComponent } from './review-files.component';
 import { type ReviewTab, fileTag, fingerprint, parseViewed, tooMany, treeRows, viewedKey, viewedNow, withViewed } from './review-files.util';
 import { CHAPTERS, type DraftComment, progressKey } from './review-guide.util';
+import { ReviewRepliesService } from './review-replies.service';
 import { ReviewThreadComponent } from './review-thread.component';
 import { lineLabel, placeThreads, threadsForDiff, threadsWaiting } from './review-threads.util';
 import { shownReviews } from './reviews.util';
@@ -141,10 +142,11 @@ const DECISIONS: Record<string, { label: string; cls: string }> = {
           @else { <dash-review-files [rows]="tree()" [tags]="tags()" [notes]="notes()" [viewed]="viewed()" (pick)="showFile($event)" (setViewed)="setViewed($event.path, $event.on)" /> }
         </div>
         <div role="tabpanel" aria-label="Guide" [hidden]="tab() !== 'guide'">
-          <dash-review-chapters [guide]="guide()" [guideErr]="guideErr()" [makingGuide]="makingGuide()" [security]="security()" [secErr]="secErr()" [makingSec]="makingSec()" [done]="done()" [detail]="detail()" [files]="files()" [ready]="!!diff()" (write)="makeGuide($event)" (secure)="makeSecurity($event)" (tick)="tick($event)" (jump)="jump($event)" />
+          <dash-review-chapters [guide]="guide()" [guideErr]="guideErr()" [makingGuide]="makingGuide()" [security]="security()" [secErr]="secErr()" [makingSec]="makingSec()" [done]="done()" [detail]="detail()" [files]="files()" [sha]="diff()?.sha ?? null" (write)="makeGuide($event)" (secure)="makeSecurity($event)" (tick)="tick($event)" (jump)="jump($event)" />
         </div>
         <div class="pad" role="tabpanel" aria-label="Review" [hidden]="tab() !== 'review'">
-          @if (diffErr() && !diff()) { <p class="warn-note">The diff didn't load here: read the change on GitHub before you approve or merge it.</p> }
+          @if (diffErr() && !diff()) { <div class="warn-note">The diff didn't load here. Try again, or read it on GitHub before you approve or merge.
+            @if (detail(); as d) { <label class="read"><input type="checkbox" [checked]="readOnGitHub() === d.sha" (change)="readOnGitHub.set($any($event.target).checked ? d.sha : null)" /> I read this commit's changes on GitHub</label> }</div> }
           @if (detail(); as d) {
             <dash-review-actions [repo]="repo()" [number]="number()" [detail]="d" [mine]="isMine()" [hold]="hold()" (changed)="reviewed()" (merged)="merged.emit()" />
           } @else { <span class="faint">Loading…</span> }
@@ -239,6 +241,8 @@ const DECISIONS: Record<string, { label: string; cls: string }> = {
     [hidden] { display: none; }
     .plain { list-style: none; margin: 0; padding: 10px 14px; font-size: 12px; overflow-wrap: anywhere; }
     .plain li { padding: 2px 0; }
+    .read { display: flex; align-items: center; gap: 6px; margin-top: 6px; cursor: pointer; }
+    .pad .warn-note { margin-bottom: 12px; }
     .diff { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
     .diff > dash-review-diff-file { scroll-margin-top: var(--rv-bar); }
     .bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 14px; min-height: var(--rv-bar); box-sizing: border-box; padding: 4px 0; font-size: 13px; background: var(--paper); }
@@ -286,6 +290,8 @@ export class ReviewViewComponent {
   readonly sumErr = signal<string | null>(null);
   readonly diff = signal<ReviewDiff | null>(null);
   readonly diffErr = signal<string | null>(null);
+  /** The commit the person says they read on GitHub, its diff having failed to load here. */
+  readonly readOnGitHub = signal<string | null>(null);
   readonly guide = signal<ReviewGuide | null>(null);
   readonly guideErr = signal<string | null>(null);
   readonly makingGuide = signal(false);
@@ -366,16 +372,21 @@ export class ReviewViewComponent {
     const target: OpenInTarget = { ...m.target, prUrl: d?.url || `https://github.com/${m.target.repo}/pull/${this.number()}` };
     return menuItems(hit?.locate ?? null, target, d ? hit?.error ?? null : 'Loading the pull request…');
   });
+  /** Bumped per load, and when the PR is left: an answer for an older load is dropped. */
   private gen = 0;
+  private gone = false;
 
   /**
    * Approving or merging binds to the PR's commit: only once the diff on screen is that commit's.
-   * A diff that can't be read at all (too big for GitHub to give, say) doesn't hold them: the
-   * page says to read it on GitHub.
+   * When it can't be read at all (too big for GitHub to give, say), they wait for the person to
+   * say they read that commit on GitHub.
    */
   readonly hold = computed(() => {
     const d = this.detail(), f = this.diff();
-    if (this.diffErr()) return f && f.sha !== d?.sha ? "The new commit's diff didn't load: try again above the diff." : null;
+    if (this.diffErr() && f?.sha !== d?.sha) {
+      if (f) return "The new commit's diff didn't load: try again above the diff.";
+      return d && this.readOnGitHub() === d.sha ? null : "The diff didn't load: try again, or say that you read it on GitHub.";
+    }
     return d && f && f.sha === d.sha ? null : "Waiting for this commit's diff to load.";
   });
   readonly isMine = computed(() => { const v = this.viewer(); const d = this.detail(); return !!v && !!d && d.author === v; });
@@ -407,13 +418,17 @@ export class ReviewViewComponent {
     // Threads change without commits (a reply, a resolve on GitHub): read them again now and then.
     // A tick while a read is still running (a PR with many threads) is skipped, so reads never pile up.
     const threadsTimer = setInterval(() => { if (!document.hidden && this.diff() && !this.threadsReading) void this.refreshThreads(); }, THREADS_MS);
+    // A reply sent from a file closed meanwhile: the threads are read again for it.
+    const replies = inject(ReviewRepliesService);
+    const seen = replies.settled();
+    effect(() => { if (replies.settled() !== seen) untracked(() => { void this.refreshThreads(); }); });
     // Ticks made in another tab show here too.
     const onStorage = (e: StorageEvent) => { if (e.key === viewedKey(this.repo(), this.number())) this.ticks.set(e.newValue); };
     window.addEventListener('storage', onStorage);
     const wide = matchMedia(WIDE);
     const onWide = () => this.wide.set(wide.matches);
     wide.addEventListener('change', onWide);
-    inject(DestroyRef).onDestroy(() => { window.removeEventListener('storage', onStorage); wide.removeEventListener('change', onWide); clearInterval(timer); clearInterval(threadsTimer); if (this.movedTimer) clearTimeout(this.movedTimer); });
+    inject(DestroyRef).onDestroy(() => { this.gone = true; this.gen++; window.removeEventListener('storage', onStorage); wide.removeEventListener('change', onWide); clearInterval(timer); clearInterval(threadsTimer); if (this.movedTimer) clearTimeout(this.movedTimer); });
   }
 
   rel(t: string): string { return relTime(t); }
@@ -590,6 +605,7 @@ export class ReviewViewComponent {
     this.sumErr.set(null);
     try {
       const s = await this.api.post<ReviewSummary>('/api/reviews/summary', { repo: this.repo(), number: this.number(), force });
+      if (this.gone) return;
       this.summarized.emit(s);
       // A summary for a newer commit means the PR moved: reload all of it (files, checks, the sha
       // that approve and merge are bound to) rather than pairing new text with the old commit.

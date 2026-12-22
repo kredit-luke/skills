@@ -67,7 +67,7 @@ export function treeRows(files: DiffFile[]): TreeRow[] {
 }
 
 /** About how many lines a diff opens with: drawing many more makes the page slow. */
-export const OPEN_LINES = 5_000;
+export const OPEN_LINES = 3_000;
 
 /** The files that start closed because the diff is too big to open all of it: in order, each one that no longer fits. */
 export function tooMany(files: DiffFile[], closed: (path: string) => boolean, max = OPEN_LINES): Set<string> {

@@ -7,6 +7,8 @@ describe('ReviewRepliesService', () => {
     s.for('a').text.set('half a reply');
     s.for('a').replying.set(true);
     expect([s.for('a').text(), s.for('a').replying()]).toEqual(['half a reply', true]);
-    expect([s.for('b').text(), s.for('b').replying()]).toEqual(['', false]);
+    s.for('a').err.set('timed out');
+    expect(s.for('a').err()).toBe('timed out');
+    expect([s.for('b').text(), s.for('b').replying(), s.for('b').err(), s.for('b').sending()]).toEqual(['', false, null, false]);
   });
 });
