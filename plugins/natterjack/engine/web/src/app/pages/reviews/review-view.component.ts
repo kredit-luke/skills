@@ -133,14 +133,18 @@ const DECISIONS: Record<string, { label: string; cls: string }> = {
         </div>
         <!-- All three stay: a comment being typed, ticked findings and a running agent review survive switching. -->
         <div role="tabpanel" aria-label="Files" [hidden]="tab() !== 'files'">
-          @if (diffErr()) { <div class="pad faint">The diff didn't load, so its files aren't known.</div> }
-          @else if (!diff()) { <div class="pad faint">Loading…</div> }
+          @if (!diff()) {
+            @if (diffErr() && detail(); as d) {
+              <ul class="plain">@for (f of d.files; track f.path) { <li><span class="mono">{{ f.path }}</span> <span class="add">+{{ f.additions }}</span> <span class="del">−{{ f.deletions }}</span></li> }</ul>
+            } @else if (!diffErr()) { <div class="pad faint">Loading…</div> }
+          }
           @else { <dash-review-files [rows]="tree()" [tags]="tags()" [notes]="notes()" [viewed]="viewed()" (pick)="showFile($event)" (setViewed)="setViewed($event.path, $event.on)" /> }
         </div>
         <div role="tabpanel" aria-label="Guide" [hidden]="tab() !== 'guide'">
           <dash-review-chapters [guide]="guide()" [guideErr]="guideErr()" [makingGuide]="makingGuide()" [security]="security()" [secErr]="secErr()" [makingSec]="makingSec()" [done]="done()" [detail]="detail()" [files]="files()" [ready]="!!diff()" (write)="makeGuide($event)" (secure)="makeSecurity($event)" (tick)="tick($event)" (jump)="jump($event)" />
         </div>
         <div class="pad" role="tabpanel" aria-label="Review" [hidden]="tab() !== 'review'">
+          @if (diffErr() && !diff()) { <p class="warn-note">The diff didn't load here: read the change on GitHub before you approve or merge it.</p> }
           @if (detail(); as d) {
             <dash-review-actions [repo]="repo()" [number]="number()" [detail]="d" [mine]="isMine()" [hold]="hold()" (changed)="reviewed()" (merged)="merged.emit()" />
           } @else { <span class="faint">Loading…</span> }
@@ -148,8 +152,11 @@ const DECISIONS: Record<string, { label: string; cls: string }> = {
       </aside>
 
       <section class="diff" aria-label="Diff">
-        @if (diffErr()) { <div class="err-note">{{ diffErr() }}</div> }
-        @else if (!diff()) { <div class="panel empty">Loading the diff…</div> }
+        @if (diffErr()) {
+          <div class="err-note">Couldn't read the {{ diff() ? "new commit's diff, so this is still the one before it" : 'diff' }}: {{ diffErr() }}
+            <button class="linkish" type="button" (click)="retryDiff()">Try again</button></div>
+        }
+        @if (!diff()) { @if (!diffErr()) { <div class="panel empty">Loading the diff…</div> } }
         @else {
           <div class="bar">
             <span><b>{{ viewed().size }}</b> of {{ files().length }} {{ files().length === 1 ? 'file' : 'files' }} viewed</span>
@@ -230,6 +237,8 @@ const DECISIONS: Record<string, { label: string; cls: string }> = {
     .n.hot { padding: 0 6px; border-radius: 99px; background: var(--yellow-bg); color: var(--yellow); }
     .pad { padding: 14px 16px; font-size: 13px; }
     [hidden] { display: none; }
+    .plain { list-style: none; margin: 0; padding: 10px 14px; font-size: 12px; overflow-wrap: anywhere; }
+    .plain li { padding: 2px 0; }
     .diff { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
     .diff > dash-review-diff-file { scroll-margin-top: var(--rv-bar); }
     .bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 14px; min-height: var(--rv-bar); box-sizing: border-box; padding: 4px 0; font-size: 13px; background: var(--paper); }
@@ -359,10 +368,14 @@ export class ReviewViewComponent {
   });
   private gen = 0;
 
-  /** Approving or merging binds to the PR's commit: only once the diff on screen is that commit's. */
+  /**
+   * Approving or merging binds to the PR's commit: only once the diff on screen is that commit's.
+   * A diff that can't be read at all (too big for GitHub to give, say) doesn't hold them: the
+   * page says to read it on GitHub.
+   */
   readonly hold = computed(() => {
-    if (this.diffErr()) return "The diff didn't load, so there's nothing reviewed to approve or merge.";
     const d = this.detail(), f = this.diff();
+    if (this.diffErr()) return f && f.sha !== d?.sha ? "The new commit's diff didn't load: try again above the diff." : null;
     return d && f && f.sha === d.sha ? null : "Waiting for this commit's diff to load.";
   });
   readonly isMine = computed(() => { const v = this.viewer(); const d = this.detail(); return !!v && !!d && d.author === v; });
@@ -462,7 +475,9 @@ export class ReviewViewComponent {
   /** A long file closed from its middle: its header comes back into view, rather than whatever is that far down. */
   private keepInView(path: string): void {
     const el = this.fileEl(path);
-    if (el && el.getBoundingClientRect().top < 0) this.scrollTo(() => el);
+    const at = el?.getBoundingClientRect();
+    // Only the file being read: one further up can be ticked in the tree without losing the place.
+    if (el && at && at.top < 0 && at.bottom > 0) this.scrollTo(() => el);
   }
 
   /** Shows a file in the diff, opening it. */
@@ -551,6 +566,7 @@ export class ReviewViewComponent {
       const d = await this.api.get<{ sha: string }>(`/api/reviews/head?repo=${encodeURIComponent(this.repo())}&number=${this.number()}`);
       if (gen !== this.gen || !d.sha || d.sha === have) return;
       await this.load(this.repo(), this.number(), true);
+      if (this.diff()?.sha !== d.sha) return; // the new diff didn't load: the page says so, and the next check tries again
       this.moved.set(d.sha.slice(0, 7));
       if (this.movedTimer) clearTimeout(this.movedTimer);
       this.movedTimer = setTimeout(() => this.moved.set(null), 15_000);
@@ -615,6 +631,8 @@ export class ReviewViewComponent {
       if (gen === this.gen) this.diff.set(d);
     } catch (e) { if (gen === this.gen) this.diffErr.set((e as Error).message); }
   }
+
+  retryDiff(): void { void this.load(this.repo(), this.number(), true); }
 
   async makeGuide(force: boolean): Promise<void> {
     const gen = this.gen;

@@ -1,10 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { ReviewThread, ReviewThreadComment, ReviewThreadState } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
 import { MdPipe } from '../../core/md.pipe';
 import { TrustedHtmlPipe } from '../../core/trusted-html.pipe';
 import { relTime } from '../../core/util';
+import { ReviewRepliesService } from './review-replies.service';
 import { cleanBody, toggleAction, withReply, withState } from './review-threads.util';
 
 /**
@@ -48,7 +49,7 @@ import { cleanBody, toggleAction, withReply, withState } from './review-threads.
         @if (err()) { <div class="err-note">{{ err() }}</div> }
         @if (replying()) {
           <div class="composer">
-            <textarea rows="3" [ngModel]="text()" (ngModelChange)="text.set($event)" placeholder="Reply… (Ctrl+Enter sends)" aria-label="Reply"
+            <textarea rows="3" [ngModel]="text()" (ngModelChange)="setText($event)" placeholder="Reply… (Ctrl+Enter sends)" aria-label="Reply"
               (keydown.control.enter)="send()" (keydown.meta.enter)="send()"></textarea>
           </div>
         }
@@ -56,9 +57,9 @@ import { cleanBody, toggleAction, withReply, withState } from './review-threads.
           @if (t.canReply) {
             @if (replying()) {
               <button class="btn primary sm" type="button" (click)="send()" [disabled]="!text().trim() || sending()">{{ sending() ? 'Sending…' : 'Reply on GitHub' }}</button>
-              <button class="linkish" type="button" (click)="replying.set(false)" [disabled]="sending()">Cancel</button>
+              <button class="linkish" type="button" (click)="setReplying(false)" [disabled]="sending()">Cancel</button>
             } @else {
-              <button class="btn sm" type="button" (click)="replying.set(true)">Reply</button>
+              <button class="btn sm" type="button" (click)="setReplying(true)">Reply</button>
             }
           }
           @switch (action()) {
@@ -92,6 +93,7 @@ import { cleanBody, toggleAction, withReply, withState } from './review-threads.
 })
 export class ReviewThreadComponent {
   private readonly api = inject(ApiService);
+  private readonly replies = inject(ReviewRepliesService);
   readonly thread = input.required<ReviewThread>();
   readonly repo = input.required<string>();
   readonly number = input.required<number>();
@@ -105,12 +107,22 @@ export class ReviewThreadComponent {
   /** Open unless resolved; resolving collapses it, reopening opens it. A refresh of the same thread keeps it as it was. */
   readonly open = linkedSignal({ source: () => `${this.local().id}:${this.local().isResolved}`, computation: (k: string) => !k.endsWith(':true') });
   readonly action = computed(() => toggleAction(this.local()));
-  readonly replying = signal(false);
-  readonly text = signal('');
+  /** The reply being written: kept outside this component, which goes when the file is closed. */
+  private readonly reply = computed(() => this.replies.for(this.thread().id));
+  readonly replying = computed(() => this.reply().replying());
+  readonly text = computed(() => this.reply().text());
   readonly sending = signal(false);
   readonly busy = signal(false);
   readonly err = signal<string | null>(null);
   private seq = 0;
+  private gone = false;
+
+  constructor() { inject(DestroyRef).onDestroy(() => { this.gone = true; }); }
+
+  setText(s: string): void { this.reply().text.set(s); }
+  setReplying(on: boolean): void { this.reply().replying.set(on); }
+  /** Tells the page, unless the file was closed meanwhile (an output can't be used then; the page reads the threads now and then anyway). */
+  private tell(): void { if (!this.gone) this.changed.emit(); }
 
   /** Each comment's body made safe to render, worked out once per change of the thread (not on every redraw). */
   readonly cleaned = computed(() => new Map(this.local().comments.map((c) => [c.id, cleanBody(c.body)])));
@@ -129,20 +141,20 @@ export class ReviewThreadComponent {
     const tempId = `local-${++this.seq}`;
     const mine: ReviewThreadComment = { id: tempId, author: this.viewer() || 'you', authorIsBot: false, body, createdAt: new Date().toISOString(), url: '', pending: false };
     this.local.update((t) => withReply(t, mine));
-    this.text.set('');
+    this.setText('');
     this.sending.set(true);
     this.err.set(null);
     try {
       const c = await this.api.post<ReviewThreadComment>('/api/reviews/thread/reply', { repo: this.repo(), number: this.number(), threadId: this.local().id, body });
       this.local.update((t) => withReply(t, c, tempId));
-      this.replying.set(false);
-      this.changed.emit();
+      this.setReplying(false);
+      this.tell();
     } catch (e) {
       this.local.update((t) => ({ ...t, comments: t.comments.filter((x) => x.id !== tempId) }));
-      if (!this.text()) this.text.set(body);
+      if (!this.text()) this.setText(body);
       // A timeout can fail here after GitHub added the reply: the page reads the thread again, so it shows if it went through.
       this.err.set(`Couldn't confirm the reply: ${(e as Error).message}. If it appears in the thread in a moment, it was posted; don't send it again.`);
-      this.changed.emit();
+      this.tell();
     } finally { this.sending.set(false); }
   }
 
@@ -155,7 +167,7 @@ export class ReviewThreadComponent {
     try {
       const s = await this.api.post<ReviewThreadState>('/api/reviews/thread/resolve', { repo: this.repo(), number: this.number(), threadId: this.local().id, resolved: a === 'resolve' });
       this.local.update((t) => withState(t, s));
-      this.changed.emit();
+      this.tell();
     } catch (e) { this.err.set(`Couldn't ${a === 'resolve' ? 'resolve' : 'reopen'}: ${(e as Error).message}`); }
     finally { this.busy.set(false); }
   }

@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { DiffFile, DiffHunk, DiffLine, HunkTag, ReviewGuide, ReviewThread, RunMeta } from '../../../../../shared/api';
 import { ApiService } from '../../core/api.service';
@@ -179,6 +179,7 @@ export class ReviewDiffFileComponent {
   readonly asking = signal(false);
   /** The commit whose diff the open comment was started on. */
   private composeSha: string | null = null;
+  private gone = false;
   noHunkLabel = noHunkLabel;
 
   /** The hunks as rows (worked out only while the file is open). */
@@ -195,6 +196,8 @@ export class ReviewDiffFileComponent {
   }
   threadsAt(l: DiffLine): ReviewThread[] { return this.threads().get(rowKey(this.file().path, l)) || []; }
   draftsAt(line: number): DraftComment[] { return this.drafts().filter((d) => d.line === line); }
+
+  constructor() { inject(DestroyRef).onDestroy(() => { this.gone = true; }); }
 
   compose(line: number): void {
     if (this.composing() !== line) { this.text.set(''); this.composeSha = this.sha(); }
@@ -229,7 +232,7 @@ export class ReviewDiffFileComponent {
       this.composing.set(null);
       if (r.run) this.toast.show(`Comment posted; a run is making the change (Activity → ${r.run.label || r.run.id}). This page picks up its push.`);
       else this.toast.error(`Comment posted, but no run started: ${r.launchError}`);
-      this.threadsChanged.emit();
+      if (!this.gone) this.threadsChanged.emit(); // not after leaving the PR
     } catch (e) { this.toast.error(`Couldn't ask: ${(e as Error).message}`); }
     finally { this.asking.set(false); }
   }
